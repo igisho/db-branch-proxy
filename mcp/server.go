@@ -12,6 +12,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -286,7 +287,7 @@ func (s *Server) callTool(raw json.RawMessage) (interface{}, *rpcError) {
 			return nil, &rpcError{Code: -32602, Message: "base_db and branch_id are required"}
 		}
 
-		info, err := s.bm.GetOrCreateBranch(nil, baseDB, branchID) // TODO: context
+		info, err := s.bm.GetOrCreateBranch(context.Background(), baseDB, branchID)
 		if err != nil {
 			return nil, &rpcError{Code: -32000, Message: fmt.Sprintf("Failed to create branch: %v", err)}
 		}
@@ -306,7 +307,7 @@ func (s *Server) callTool(raw json.RawMessage) (interface{}, *rpcError) {
 			return nil, &rpcError{Code: -32602, Message: "name is required"}
 		}
 
-		if err := s.bm.DropBranch(nil, name); err != nil { // TODO: context
+		if err := s.bm.DropBranch(context.Background(), name); err != nil {
 			return nil, &rpcError{Code: -32000, Message: fmt.Sprintf("Failed to drop branch: %v", err)}
 		}
 
