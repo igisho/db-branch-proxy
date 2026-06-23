@@ -138,8 +138,8 @@ func TestReadNullTerm(t *testing.T) {
 	}
 
 	s, n = readNullTerm([]byte("no_null"))
-	if s != "no_null" || n != 8 {
-		t.Errorf("got %q/%d, want no_null/8", s, n)
+	if s != "no_null" || n != 7 {
+		t.Errorf("got %q/%d, want no_null/7", s, n)
 	}
 }
 
