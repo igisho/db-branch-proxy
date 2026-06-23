@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"gitlab.showcheeks.sk/lobster.link/db-branch-proxy/backend"
@@ -161,11 +162,11 @@ func (s *Server) apiBranches(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiBranchDetail(w http.ResponseWriter, r *http.Request) {
-	name := r.URL.Path[len("/api/branches/"):]
-	if name == "" || name == "/" { s.apiBranches(w, r); return }
+	name := strings.TrimPrefix(r.URL.Path, "/api/branches/")
+	if name == "" { s.apiBranches(w, r); return }
 
-	if idx := len(name); idx > 10 && name[len(name)-10:] == "/divergence" {
-		name = name[:len(name)-10]
+	if strings.HasSuffix(name, "/divergence") {
+		name = strings.TrimSuffix(name, "/divergence")
 		s.apiDivergence(w, r, name)
 		return
 	}
