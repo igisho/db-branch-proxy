@@ -2,58 +2,20 @@ package proxy
 
 import (
 	"context"
-	"crypto/sha1"
-	"crypto/sha256"
-	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 	"strings"
-	"time"
 
 	"gitlab.showcheeks.sk/lobster.link/db-branch-proxy/branch"
 	"gitlab.showcheeks.sk/lobster.link/db-branch-proxy/config"
 	"github.com/sirupsen/logrus"
 )
 
-// Capability flags.
-const (
-	cLongPassword = 1 << iota
-	cFoundRows
-	cLongFlag
-	cConnectWithDB
-	cNoSchema
-	cCompress
-	cODBC
-	cLocalFiles
-	cIgnoreSpace
-	cProtocol41
-	cInteractive
-	cSSL
-	cIgnoreSigpipe
-	cTransactions
-	cReserved
-	cSecureConnection
-	cMultiStatements
-	cMultiResults
-	cPSMultiResults
-	cPluginAuth
-	cConnectAttrs
-	cPluginAuthLenenc
-	cCanHandleExpiredPasswords
-	cSessionTrack
-	cDeprecateEOF
-)
-
-var capClient = uint32(
-	cLongPassword | cFoundRows | cLongFlag | cConnectWithDB |
-		cProtocol41 | cTransactions | cSecureConnection |
-		cMultiStatements | cMultiResults | cPSMultiResults |
-		cPluginAuth | cConnectAttrs | cPluginAuthLenenc |
-		cCanHandleExpiredPasswords | cSessionTrack | cDeprecateEOF,
-)
-
-// Server is the MySQL proxy.
+// Server is a transparent MySQL proxy for branch databases.
+// Handshake packets pass through unmodified. Branch detection uses
+// the database name from the client handshake. Cloning and GRANT
+// operations use the backend's admin connection (separate from proxy pipeline).
 type Server struct {
 	cfg      config.Config
 	bm       *branch.Manager
@@ -79,558 +41,206 @@ func (s *Server) serve() {
 		if err != nil {
 			return
 		}
-		go func(c net.Conn) {
-			defer func() {
-				if r := recover(); r != nil {
-					logrus.WithField("panic", r).Error("Proxy panic recovered")
-				}
-				c.Close()
-			}()
-			s.handle(c)
-		}(conn)
+		go s.handle(conn)
 	}
 }
-
-type chanConn struct {
-	conn net.Conn
-	rx   chan []byte
-	tx   chan []byte
-	done chan struct{}
-}
-
-func startChan(c net.Conn) *chanConn {
-	cc := &chanConn{conn: c, rx: make(chan []byte, 1), tx: make(chan []byte, 1), done: make(chan struct{})}
-	go func() {
-		defer close(cc.done)
-		for {
-			hdr := make([]byte, 4)
-			if _, err := io.ReadFull(c, hdr); err != nil {
-				return
-			}
-			n := int(hdr[0]) | int(hdr[1])<<8 | int(hdr[2])<<16
-			pl := make([]byte, n)
-			if n > 0 {
-				if _, err := io.ReadFull(c, pl); err != nil {
-					return
-				}
-			}
-			cc.rx <- append(hdr, pl...)
-		}
-	}()
-	go func() {
-		for pkt := range cc.tx {
-			if _, err := c.Write(pkt); err != nil {
-				return
-			}
-		}
-	}()
-	return cc
-}
-
-func (cc *chanConn) read() []byte {
-	select {
-	case p := <-cc.rx:
-		return p
-	case <-cc.done:
-		return nil
-	}
-}
-
-func (cc *chanConn) write(p []byte) {
-	select {
-	case cc.tx <- p:
-	case <-cc.done:
-	}
-}
-
-func (cc *chanConn) close() {
-	cc.conn.Close()
-}
-
-// ---- handle ----
 
 func (s *Server) handle(client net.Conn) {
+	defer client.Close()
 	log := logrus.WithField("client", client.RemoteAddr().String())
 
-	mysqlConn, err := net.DialTimeout("tcp", s.cfg.DBAddr(), s.cfg.ConnTimeout)
+	mysql, err := net.DialTimeout("tcp", s.cfg.DBAddr(), s.cfg.ConnTimeout)
 	if err != nil {
 		log.WithError(err).Error("Backend connection failed")
 		return
 	}
-	defer mysqlConn.Close()
+	defer mysql.Close()
 
-	cc := startChan(client)
-	ms := startChan(mysqlConn)
-	defer ms.close()
-
-	// 1. Read MySQL greeting.
-	raw := ms.read()
-	if raw == nil || len(raw) < 5 {
-		log.Error("No greeting from MySQL")
+	// ---- Phase 1: Read MySQL greeting, forward to client ----
+	greet, err := readMySQLPacket(mysql)
+	if err != nil {
+		log.WithError(err).Error("Read greeting")
 		return
 	}
-	greet := &pkt{data: raw}
-
-	// 2. Forward to client.
-	cc.write(raw)
-
-	// 3. Read client handshake.
-	raw = cc.read()
-	if raw == nil || len(raw) < 36 {
-		log.Error("No handshake from client")
+	if _, err := client.Write(greet); err != nil {
 		return
 	}
-	_, _, clientDB, _ := parseHS(raw)
 
-	log = log.WithFields(logrus.Fields{"db": clientDB, "branch": clientDB})
+	// ---- Phase 2: Read client handshake, extract branch db ----
+	hs, err := readMySQLPacket(client)
+	if err != nil {
+		log.WithError(err).Error("Read handshake")
+		return
+	}
+	userName, dbName := extractHandshakeDB(hs)
+	log = log.WithField("db", dbName).WithField("user", userName)
 
-	// 4. Ensure branch exists.
-	if s.bm != nil && clientDB != "" && s.bm.IsBranch(clientDB) {
-		base, bid := s.bm.Parse(clientDB)
+	// ---- Phase 3: If branch, ensure clone + grants exist ----
+	if s.bm != nil && dbName != "" && s.bm.IsBranch(dbName) {
+		base, bid := s.bm.Parse(dbName)
 		log = log.WithFields(logrus.Fields{"base": base, "branch": bid})
-		_, err := s.bm.GetOrCreate(context.Background(), base, bid)
+		info, err := s.bm.GetOrCreate(context.Background(), base, bid)
 		if err != nil {
 			log.WithError(err).Error("Branch create failed")
-			errPkt(1049, "Branch create failed", 2)
-			cc.write(errPkt(1049, "Branch create failed", 2))
+			writeMySQLError(client, 2, 1049, "Failed to create branch database")
 			return
 		}
-		log.Info("Branch ready")
+		log.WithFields(logrus.Fields{"tables": info.TableCount, "size": info.SizeBytes}).Info("Branch ready")
+
+		// Grant user access on the clone DB.
+		if userName != "" {
+			if err := s.bm.GrantUserToDB(context.Background(), userName, dbName); err != nil {
+				// Log but don't fail — grants may already exist.
+				log.WithError(err).Warn("Grant failed — client auth may be denied")
+			}
+		}
 	}
 
-	// 5. Authenticate as admin.
-	plugin, salt := parseGreeting(greet)
-	ok := s.adminAuth(ms, plugin, salt)
-	if !ok {
-		log.Error("Admin auth failed")
-		cc.write(errPkt(1045, "Admin auth failed", 2))
+	// ---- Phase 4: Forward handshake to MySQL (transparent auth) ----
+	if _, err := mysql.Write(hs); err != nil {
 		return
 	}
-	log.Info("Admin auth OK")
 
-	// 6. Switch to clone DB.
-	if clientDB != "" {
-		s.switchDB(ms, clientDB)
+	// ---- Phase 5: Forward auth response to client ----
+	authResp, err := readMySQLPacket(mysql)
+	if err != nil {
+		log.WithError(err).Error("Read auth response")
+		return
+	}
+	if _, err := client.Write(authResp); err != nil {
+		return
 	}
 
-	// 7. Send OK to client.
-	cc.write(okPkt(0, 0, 2))
+	// Handle auth switch (0xfe - caching_sha2_password)
+	for isAuthSwitch(authResp) {
+		// Forward auth switch to client
+		clientResp, err := readMySQLPacket(client)
+		if err != nil {
+			return
+		}
+		if _, err := mysql.Write(clientResp); err != nil {
+			return
+		}
+		// Forward MySQL's response back
+		authResp, err = readMySQLPacket(mysql)
+		if err != nil {
+			return
+		}
+		if _, err := client.Write(authResp); err != nil {
+			return
+		}
+	}
 
-	// 8. Bidirectional proxy.
-	s.proxy(cc, ms)
+	// ---- Phase 6: If branch, send COM_INIT_DB on MySQL side ----
+	// The client already sent the DB name in the handshake, but MySQL
+	// may need an explicit USE. Not needed — CONNECT_WITH_DB in handshake
+	// already sets the database. We skip this.
+
+	// ---- Phase 7: Bidirectional proxy ----
+	s.proxy(client, mysql)
+	log.Info("Disconnected")
 }
 
-// adminAuth authenticates to MySQL using proxy credentials.
-func (s *Server) adminAuth(ms *chanConn, plugin string, salt []byte) bool {
-	if len(salt) == 0 {
-		return false
-	}
-
-	// Try mysql_native_password first.
-	if plugin == "mysql_native_password" {
-		return s.tryNative(ms, salt)
-	}
-
-	// For caching_sha2_password: send initial fast-auth, handle auth switch.
-	hash := sha256Scramble(salt, s.cfg.DBPassword)
-	authPkt := buildAuthPkt(s.cfg.DBUser, hash, "", "caching_sha2_password", 1)
-	ms.write(authPkt)
-
-	resp := ms.read()
-	if resp == nil {
-		return false
-	}
-
-	// Auth switch (0xfe)?
-	if len(resp) >= 5 && resp[4] == 0xfe {
-		// Parse auth switch: 0xfe + plugin\0 + auth_data
-		pl := resp[4:]
-		if len(pl) < 2 {
-			return false
-		}
-		end := 1
-		for end < len(pl) && pl[end] != 0 {
-			end++
-		}
-		authData := pl[end+1:]
-
-		// Full auth: send plain password XOR authData (raw bytes, not a handshake packet).
-		// Password is NUL-terminated before XOR.
-		plain := append([]byte(s.cfg.DBPassword), 0)
-		xored := make([]byte, len(plain))
-		for i := range plain {
-			if i < len(authData) {
-				xored[i] = plain[i] ^ authData[i]
-			} else {
-				xored[i] = plain[i]
-			}
-		}
-		seq := int(resp[3]) + 1
-		response := buildPkt(xored, seq)
-		ms.write(response)
-
-		resp = ms.read()
-		if resp == nil {
-			return false
-		}
-	}
-
-	// Check response: OK (0x00) or Error (0xff)?
-	if len(resp) < 5 {
-		return false
-	}
-	if resp[4] == 0x00 {
-		return true
-	}
-	if resp[4] == 0xff {
-		return false
-	}
-	return false
-}
-
-func (s *Server) tryNative(ms *chanConn, salt []byte) bool {
-	hash := nativeScramble(salt, s.cfg.DBPassword)
-	authPkt := buildAuthPkt(s.cfg.DBUser, hash, "", "mysql_native_password", 1)
-	ms.write(authPkt)
-
-	resp := ms.read()
-	if resp == nil || len(resp) < 5 {
-		return false
-	}
-	if resp[4] == 0x00 {
-		return true
-	}
-	if resp[4] == 0xff {
-		return false
-	}
-	// Auth switch? Unusual for native_password but handle it.
-	if resp[4] == 0xfe {
-		pl := resp[4:]
-		end := 1
-		for end < len(pl) && pl[end] != 0 {
-			end++
-		}
-		authData := pl[end+1:]
-		plain := append([]byte(s.cfg.DBPassword), 0)
-		xored := make([]byte, len(plain))
-		for i := range plain {
-			if i < len(authData) {
-				xored[i] = plain[i] ^ authData[i]
-			} else {
-				xored[i] = plain[i]
-			}
-		}
-		response := buildPkt(xored, int(resp[3])+1)
-		ms.write(response)
-		resp = ms.read()
-		if resp == nil || len(resp) < 5 {
-			return false
-		}
-		return resp[4] == 0x00
-	}
-	return false
-}
-
-func (s *Server) switchDB(ms *chanConn, db string) {
-	payload := append([]byte{0x02}, []byte(db)...)
-	pkt := buildPkt(payload, 0)
-	ms.write(pkt)
-	ms.read() // discard response
-}
-
-// proxy bidirectionally copies packets.
-func (s *Server) proxy(cc, ms *chanConn) {
-	// Interleave: client→mysql with USE detection, mysql→client straight.
-	errCh := make(chan struct{}, 2)
+func (s *Server) proxy(client, mysql net.Conn) {
+	errc := make(chan error, 2)
 
 	go func() {
-		defer func() { errCh <- struct{}{} }()
+		var buf [4096]byte
 		for {
-			p := cc.read()
-			if p == nil {
+			n, err := client.Read(buf[:])
+			if err != nil {
+				errc <- err
 				return
 			}
-			// Detect USE for branch tracking.
-			if db := extractUse(p); db != "" && s.bm != nil && s.bm.IsBranch(db) {
+			// USE detection for branch tracking
+			if db := extractUseFromPacket(buf[:n]); db != "" && s.bm != nil && s.bm.IsBranch(db) {
 				go func(name string) {
 					base, bid := s.bm.Parse(name)
 					s.bm.GetOrCreate(context.Background(), base, bid)
 				}(db)
 			}
-			ms.write(p)
+			if _, err := mysql.Write(buf[:n]); err != nil {
+				errc <- err
+				return
+			}
 		}
 	}()
 
 	go func() {
-		defer func() { errCh <- struct{}{} }()
-		for {
-			p := ms.read()
-			if p == nil {
-				return
-			}
-			cc.write(p)
-		}
+		_, err := io.Copy(client, mysql)
+		errc <- err
 	}()
 
-	<-errCh
-	// Drain the other direction briefly.
-	select {
-	case <-errCh:
-	case <-time.After(100 * time.Millisecond):
-	}
+	<-errc
 }
 
-// ---- Packet builders ----
+// ---- Protocol helpers (read-only, no auth implementation) ----
 
-func buildAuthPkt(user string, auth []byte, db, plugin string, seq int) []byte {
-	var buf []byte
-	buf = appendU32LE(buf, capClient)
-	buf = appendU32LE(buf, 0x00ffffff)
-	buf = append(buf, 45)                   // utf8mb4
-	buf = append(buf, make([]byte, 23)...) // reserved
-
-	if user != "" {
-		buf = append(buf, []byte(user)...)
+func readMySQLPacket(conn net.Conn) ([]byte, error) {
+	hdr := make([]byte, 4)
+	if _, err := io.ReadFull(conn, hdr); err != nil {
+		return nil, err
 	}
-	buf = append(buf, 0) // NUL
-
-	buf = append(buf, byte(len(auth)))
-	buf = append(buf, auth...)
-
-	if db != "" {
-		buf = append(buf, []byte(db)...)
-		buf = append(buf, 0)
-	}
-
-	if plugin != "" {
-		buf = append(buf, []byte(plugin)...)
-		buf = append(buf, 0)
-	}
-
-	return buildPkt(buf, seq)
-}
-
-func okPkt(affected, lastInsertID uint64, seq int) []byte {
-	var p []byte
-	p = append(p, 0x00) // OK
-	p = appendLenenc(p, affected)
-	p = appendLenenc(p, lastInsertID)
-	p = append(p, 0x02, 0x00) // autocommit
-	p = append(p, 0x00, 0x00) // warnings
-	return buildPkt(p, seq)
-}
-
-func errPkt(code uint16, msg string, seq int) []byte {
-	var p []byte
-	p = append(p, 0xff) // ERR
-	p = appendU16LE(p, code)
-	p = append(p, '#')
-	p = append(p, []byte(msg)...)
-	return buildPkt(p, seq)
-}
-
-func buildPkt(payload []byte, seq int) []byte {
-	hdr := []byte{byte(len(payload)), byte(len(payload) >> 8), byte(len(payload) >> 16), byte(seq)}
-	return append(hdr, payload...)
-}
-
-// ---- Greeting parsing ----
-
-type pkt struct{ data []byte }
-
-func (p *pkt) payload() []byte {
-	if len(p.data) < 4 {
-		return nil
-	}
-	return p.data[4:]
-}
-
-func parseGreeting(p *pkt) (plugin string, salt []byte) {
-	pl := p.payload()
-	if len(pl) < 20 {
-		return "", nil
-	}
-	pos := 1
-	for pos < len(pl) && pl[pos] != 0 {
-		pos++
-	}
-	pos++    // NUL
-	pos += 4 // conn ID
-
-	if pos+8 > len(pl) {
-		return "", nil
-	}
-	salt = append(salt, pl[pos:pos+8]...)
-	pos += 8
-	pos++    // filler
-	pos += 2 // lower caps
-	pos++    // charset
-	pos += 2 // status
-	pos += 2 // upper caps
-
-	if pos >= len(pl) {
-		return "", salt
-	}
-	authLen := int(pl[pos])
-	pos++
-	pos += 10 // reserved
-
-	// Read part 2 (up to 13 bytes). Salt = max 20 non-NUL bytes.
-	// Always advance pos by full remaining count so we land on plugin name.
-	remaining := authLen - 8
-	if remaining > 13 {
-		remaining = 13
-	}
-	for i := 0; i < remaining && pos < len(pl); i++ {
-		if pl[pos] != 0 && len(salt) < 20 {
-			salt = append(salt, pl[pos])
+	n := int(hdr[0]) | int(hdr[1])<<8 | int(hdr[2])<<16
+	pl := make([]byte, n)
+	if n > 0 {
+		if _, err := io.ReadFull(conn, pl); err != nil {
+			return nil, err
 		}
-		pos++
 	}
-
-	// Auth plugin name (null-terminated).
-	pluginStart := pos
-	for pos < len(pl) && pl[pos] != 0 {
-		pos++
-	}
-	if pos > pluginStart {
-		plugin = string(pl[pluginStart:pos])
-	}
-	if plugin == "" {
-		plugin = "mysql_native_password"
-	}
-	return
+	return append(hdr, pl...), nil
 }
 
-// ---- Handshake parsing ----
-
-func parseHS(raw []byte) (caps uint32, user, db, plugin string) {
+// extractHandshakeDB extracts the database name from a MySQL client handshake.
+// Format: 4(header) + 4(caps) + 4(maxPkt) + 1(charset) + 23(filler) + user\0 + authLen + auth + [plugin\0] + [db\0]
+func extractHandshakeDB(raw []byte) (user, db string) {
 	if len(raw) < 36 {
-		return
+		return "", ""
 	}
 	pl := raw[4:]
-	caps = binary.LittleEndian.Uint32(pl)
-	pos := 4 + 4 + 1 + 23 // caps + maxPkt + charset + filler
+	pos := 4 + 4 + 1 + 23 // skip caps + maxPkt + charset + filler
 	if pos >= len(pl) {
-		return
+		return "", ""
 	}
 
+	// Read username.
 	userEnd := pos
 	for userEnd < len(pl) && pl[userEnd] != 0 {
 		userEnd++
 	}
 	user = string(pl[pos:userEnd])
-	pos = userEnd + 1
+	pos = userEnd + 1 // NUL
 	if pos >= len(pl) {
-		return
+		return user, ""
 	}
 
+	// Skip auth response.
 	authLen := int(pl[pos])
 	pos += 1 + authLen
 	if pos >= len(pl) {
-		return
+		return user, ""
 	}
 
-	field, nextPos := nullTerm(pl[pos:])
+	// Read next field.
+	field, nextPos := readNullTerm(pl[pos:])
+	if nextPos == 0 {
+		return user, ""
+	}
 	pos += nextPos
 
-	switch field {
-	case "mysql_native_password", "caching_sha2_password", "sha256_password":
-		plugin = field
-		if pos < len(pl) {
-			db, _ = nullTerm(pl[pos:])
-		}
-	default:
-		db = field
+	// If field is an auth plugin, the DB comes after it.
+	if field == "mysql_native_password" || field == "caching_sha2_password" || field == "sha256_password" {
+		db, _ := readNullTerm(pl[pos:])
+		return user, db
 	}
-	return
+	return user, field
 }
 
-func nullTerm(data []byte) (string, int) {
-	end := 0
-	for end < len(data) && data[end] != 0 {
-		end++
-	}
-	return string(data[:end]), end + 1
-}
-
-// ---- Auth scramble ----
-
-func nativeScramble(salt []byte, password string) []byte {
-	if password == "" || len(salt) == 0 {
-		return nil
-	}
-	h1 := sha1Hash([]byte(password))
-	h2 := sha1Hash(h1)
-	return xorBytes(sha1Hash(append(salt, h2...)), h1)
-}
-
-func sha256Scramble(salt []byte, password string) []byte {
-	if password == "" || len(salt) == 0 {
-		return nil
-	}
-	// XOR(SHA256(password), SHA256(SHA256(SHA256(password)) + salt))
-	h1 := sha256Hash([]byte(password))
-	h2 := sha256Hash(h1)
-	h3 := sha256Hash(append(h2, salt...))
-	return xorBytes(h1, h3)
-}
-
-// ---- Crypto helpers ----
-
-func sha1Hash(data []byte) []byte {
-	h := sha1.Sum(data)
-	return h[:]
-}
-
-func sha256Hash(data []byte) []byte {
-	h := sha256.Sum256(data)
-	return h[:]
-}
-
-func xorBytes(a, b []byte) []byte {
-	n := len(a)
-	if len(b) < n {
-		n = len(b)
-	}
-	res := make([]byte, n)
-	for i := 0; i < n; i++ {
-		res[i] = a[i] ^ b[i]
-	}
-	return res
-}
-
-// ---- Binary helpers ----
-
-func appendU32LE(b []byte, v uint32) []byte {
-	return append(b, byte(v), byte(v>>8), byte(v>>16), byte(v>>24))
-}
-
-func appendU16LE(b []byte, v uint16) []byte {
-	return append(b, byte(v), byte(v>>8))
-}
-
-func appendLenenc(b []byte, v uint64) []byte {
-	if v < 251 {
-		return append(b, byte(v))
-	}
-	if v < 65536 {
-		return append(b, 0xfc, byte(v), byte(v>>8))
-	}
-	if v < 1<<24 {
-		return append(b, 0xfd, byte(v), byte(v>>8), byte(v>>16))
-	}
-	return append(b, 0xfe, byte(v), byte(v>>8), byte(v>>16), byte(v>>24),
-		byte(v>>32), byte(v>>40), byte(v>>48), byte(v>>56))
-}
-
-// ---- USE detection ----
-
-func extractUse(data []byte) string {
-	if len(data) < 9 || data[4] != 0x03 {
+func extractUseFromPacket(raw []byte) string {
+	if len(raw) < 9 || raw[4] != 0x03 {
 		return ""
 	}
-	q := string(data[5:])
+	q := string(raw[5:])
 	db, ok := strings.CutPrefix(q, "USE ")
 	if !ok {
 		db, ok = strings.CutPrefix(q, "use ")
@@ -640,4 +250,29 @@ func extractUse(data []byte) string {
 	}
 	db, _ = strings.CutSuffix(db, ";")
 	return strings.TrimSpace(db)
+}
+
+func isAuthSwitch(raw []byte) bool {
+	return len(raw) >= 5 && raw[4] == 0xfe
+}
+
+func readNullTerm(data []byte) (string, int) {
+	end := 0
+	for end < len(data) && data[end] != 0 {
+		end++
+	}
+	if end == 0 && (len(data) == 0 || data[0] == 0) {
+		return "", 1
+	}
+	return string(data[:end]), end + 1
+}
+
+func writeMySQLError(conn net.Conn, seq byte, code uint16, msg string) {
+	payload := []byte{0xff}
+	payload = append(payload, byte(code), byte(code>>8))
+	payload = append(payload, '#')
+	payload = append(payload, []byte(msg)...)
+	pkt := []byte{byte(len(payload)), byte(len(payload) >> 8), byte(len(payload) >> 16), seq}
+	pkt = append(pkt, payload...)
+	conn.Write(pkt)
 }
