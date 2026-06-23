@@ -1,63 +1,207 @@
 package mcp
 
 const dashboardJS = `
-var A='/api',T=document.getElementById('tabs'),C=document.getElementById('page-dashboard'),D=document.getElementById('page-docs'),P=C.parentElement;
-var tab=0,tabs=[{l:'Dashboard',e:'&#x25A0;'},{l:'Documentation',e:'&#x1F4D6;'}];
+var A='/api',selected=null,data={branches:[],stats:{},journal:[]},raf=0;
 
-function f(u){return fetch(u).then(function(r){if(!r.ok)throw Error(r.status);return r.json()})}
+function f(url){return fetch(url).then(function(r){if(!r.ok)throw Error(r.status);return r.json()})}
 function s(b){return b?(b/1048576).toFixed(1)+' MB':'0 MB'}
-function t(x){return new Date(x).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}
-function u(x){var p=x.split('h');return p.length>1?p[0]+'h '+p[1].split('m')[0]+'m':x}
-function a(x){var ms=Date.now()-new Date(x).getTime();if(ms<60000)return 'now';var m=Math.round(ms/60000);return m<60?m+'m ago':Math.round(m/60)+'h ago'}
-function d(s){return({'ready':'<span class="status-dot dot-ready"></span>','creating':'<span class="status-dot dot-creating"></span>','error':'<span class="status-dot dot-error"></span>','dropped':'<span class="status-dot dot-dropped"></span>'})[s]+' '+s}
+function u(s){var p=s.split('h');return p.length>1?p[0]+'h '+p[1].split('m')[0]+'m':s}
+function tf(t){return new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}
+function ago(t){var ms=Date.now()-new Date(t).getTime();return ms<1000?'now':ms<6e4?Math.round(ms/1000)+'s':ms<36e5?Math.round(ms/6e4)+'m':Math.round(ms/36e5)+'h ago'}
+function ttlLeft(t){var s=Math.max(0,new Date(t).getTime()-Date.now());return s<0?'--':s<6e4?Math.round(s/1000)+'s':s<36e5?Math.round(s/6e4)+'m':Math.round(s/36e5)+'h'}
+function ttlCls(t){var s=Math.max(0,new Date(t).getTime()-Date.now());return s<6e4?'danger':s<3e5?'warning':''}
+function sd(s){return s==='ready'?'bg-green-500/15 text-green-400':s==='creating'?'bg-amber-500/15 text-amber-400':s==='error'?'bg-red-500/15 text-red-400':'bg-slate-500/15 text-slate-500'}
 
-function renderTabs(){T.innerHTML=tabs.map(function(t,i){return'<span class="tab'+(i===tab?' active':'')+'" onclick="nav('+i+')">'+t.e+' '+t.l+'</span>'}).join('')}
-function nav(i){tab=i;if(i===0){C.classList.remove('hidden');D.classList.add('hidden')}else{C.classList.add('hidden');D.classList.remove('hidden')}renderTabs();if(i===0)loadDashboard()}
+// Smooth stat updates — only change text, never innerHTML
+function setText(id,val){var e=document.getElementById(id);if(e&&e.textContent!==val){e.textContent=val;e.classList.add('updating');setTimeout(function(){e.classList.remove('updating')},400)}}
+
+// Patch stats grid incrementally
+function renderStats(st){
+  var items=[
+    [st.ready||0,st.ready===1?'branch':'branches','var(--acc)'],
+    [st.error||0,'errors','var(--red)'],
+    [st.dropped||0,'dropped','var(--muted)'],
+    [s((st.total_size_mb||0)*1048576),'total · TTL '+st.ttl,'var(--green)']
+  ];
+  var html=items.map(function(x){return'<div class="glass stat card p-3"><div class="text-2xl font-bold" style="color:'+x[2]+'">'+x[0]+'</div><div class="text-[10px] text-slate-500 mt-0.5 uppercase tracking-wider">'+x[1]+'</div></div>'}).join('');
+  if(document.getElementById('stats-row').innerHTML!==html)document.getElementById('stats-row').innerHTML=html;
+}
+
+// SVG git-tree renderer
+function renderTree(branches){
+  var svg=document.getElementById('tree-svg');
+  if(!branches.length){svg.innerHTML='';return}
+
+  var m={};branches.forEach(function(b){(m[b.base_db]=m[b.base_db]||[]).push(b)});
+  var bases=Object.keys(m);
+  var total=branches.length;
+  var w=800,h=Math.max(200,total*32+40);
+  svg.setAttribute('viewBox','0 0 '+w+' '+h);
+
+  var out='';
+  // Draw source node
+  out+='<text x="12" y="24" class="tree-label" font-weight="600" fill="var(--fg)" font-size="13">'+bases.join(', ')+'</text>';
+  out+='<circle cx="6" cy="20" r="5" fill="var(--acc)" opacity="0.8"/>';
+
+  var y=56;var branchY={};
+  bases.forEach(function(base){
+    m[base].forEach(function(b,i){
+      var path='M 6 '+(y-20)+' C 40 '+(y-12)+' 70 '+(y-8)+' 100 '+y;
+      var cls=b.name===selected?'tree-label active':'tree-label';
+      var dotR=b.name===selected?5:4;
+      var dotFill=b.state==='ready'?'var(--green)':b.state==='creating'?'var(--amber)':'var(--muted)';
+      var dotCls='tree-dot';
+      if(b.expires_at&&new Date(b.expires_at).getTime()-Date.now()<6e4)dotCls+=' expiring';
+
+      out+='<path d="'+path+'" class="tree-line"/>';
+      out+='<circle cx="100" cy="'+y+'" r="'+dotR+'" fill="'+dotFill+'" class="'+dotCls+'" data-branch="'+b.name+'"/>';
+      out+='<text x="112" y="'+y+'" class="'+cls+'" font-size="12" dy=".35em" style="cursor:pointer" data-branch="'+b.name+'">'+b.branch_id+'</text>';
+
+      // TTL countdown badge
+      var ttl='';var ttlClsStr='';
+      if(b.expires_at){
+        var left=Math.max(0,new Date(b.expires_at).getTime()-Date.now());
+        if(left<6e4){ttl='<tspan fill="var(--red)" font-size="10"> '+Math.round(left/1000)+'s</tspan>'}
+        else if(left<6e5){ttl='<tspan fill="var(--amber)" font-size="10"> '+Math.round(left/6e4)+'m</tspan>'}
+      }
+      out+='<text x="106" y="'+y+'" font-size="10" dy="1.8em" fill="var(--muted)">'+b.branch_id+'</text>';
+      out+=ttl?'<text x="106" y="'+y+'" font-size="10" dy="3.2em" fill="var(--red)">⏳ '+ttl+'</text>':'';
+      branchY[b.name]=y;
+      y+=28;
+    });
+  });
+
+  svg.innerHTML=out;
+
+  // Click handlers via delegation
+  svg.onclick=function(e){
+    var t=e.target;var name=t.getAttribute('data-branch');
+    if(name)sel(name);
+  };
+}
+
+// Detail panel — smooth update with transition
+function renderDetail(br,div){
+  if(!br){document.getElementById('detail-panel').innerHTML='<p class="text-xs text-slate-600">Select a branch to view details</p>';return}
+  var sc={ready:'badge-ready',creating:'badge-creating',error:'badge-error',dropped:'badge-dropped'};
+  var td='<tspan fill="var(--muted)"> &#x2192; </tspan>';
+  var h='<div class="fade"><div class="flex items-start justify-between mb-3"><div><h3 class="text-sm font-semibold">'+br.branch_id+'</h3><p class="text-[11px] text-slate-500 mt-0.5">'+br.base_db+td+br.name+'</p></div><span class="badge '+(sc[br.state]||'badge-dropped')+'">'+br.state+'</span></div>';
+  h+='<div class="grid grid-cols-3 gap-2"><div class="text-center text-xs"><div class="text-lg font-bold" style="color:var(--acc)">'+(br.table_count||0)+'</div><div class="text-[10px] text-slate-500">tables</div></div><div class="text-center text-xs"><div class="text-lg font-bold" style="color:var(--green)">'+s(br.size_bytes)+'</div><div class="text-[10px] text-slate-500">size</div></div><div class="text-center text-xs"><div class="text-lg font-bold" style="color:var(--amber)">'+ago(br.last_access)+'</div><div class="text-[10px] text-slate-500">last access</div></div></div>';
+
+  // TTL countdown
+  if(br.expires_at){
+    var left=Math.max(0,new Date(br.expires_at).getTime()-Date.now());
+    var cls=left<6e4?'danger':left<3e5?'warning':'';
+    h+='<div class="mt-3 text-xs flex items-center gap-1.5"><i class="lucide" data-lucide="hourglass" style="width:14px;height:14px;opacity:.5"></i><span class="countdown '+cls+'">Expires in '+ttlLeft(br.expires_at)+'</span></div>';
+  }
+
+  // Divergence
+  if(div){
+    h+='<div class="mt-3 p-2 rounded-lg text-xs" style="background:rgba(255,255,255,.02)">';
+    h+='<span class="font-medium">vs '+div.source_db+'</span> ';
+    h+=div.schema_match?'<span style="color:var(--green)">schema match</span>':'<span style="color:var(--red)">schema differs</span>';
+    if(div.tables_added&&div.tables_added.length)h+=' · <span style="color:var(--green)">+'+div.tables_added.join(', ')+'</span>';
+    if(div.tables_dropped&&div.tables_dropped.length)h+=' · <span style="color:var(--red)">-'+div.tables_dropped.join(', ')+'</span>';
+    if(div.row_diffs&&div.row_diffs.length)h+=' · rows: '+div.row_diffs.map(function(d){return d.table+' '+(d.delta>0?'+':'')+d.delta}).join(', ');
+    else h+=' · rows match';
+    h+='</div>';
+  }
+
+  if(br.clone_error)h+='<div class="mt-2 text-xs text-red-400" style="background:rgba(239,68,68,.08);padding:6px;border-radius:6px">'+br.clone_error+'</div>';
+  h+='</div>';
+  document.getElementById('detail-panel').innerHTML=h;
+  lucide.createIcons();
+}
+
+function renderActivity(j){
+  var h=!j.length?'<p class="text-xs text-slate-600">No events yet</p>':
+    j.slice(0,30).map(function(x){
+      var ic=x.event==='clone_done'?'git-merge':x.event==='clone_start'?'git-branch':x.event==='clone_error'?'alert-triangle':x.event==='drop'?'trash-2':'circle';
+      return'<div class="flex items-center gap-2 py-0.5"><i class="lucide" data-lucide="'+ic+'" style="width:12px;height:12px;opacity:.4"></i><span class="text-[11px] text-slate-500 w-12 tabular-nums">'+tf(x.created_at)+'</span><span class="text-[11px] text-slate-400 w-20">'+x.event.replace(/_/g,' ')+'</span><span class="text-[11px] text-slate-300 truncate">'+x.branch_name+'</span></div>';
+    }).join('');
+  document.getElementById('activity').innerHTML=h;
+  lucide.createIcons();
+}
+
+function renderTabs(){
+  var el=document.getElementById('tabs-row');
+  if(!el){el=document.createElement('div');el.id='tabs-row';el.className='flex gap-1 mb-4';document.querySelector('header').after(el)}
+}
 
 async function loadDashboard(){
   try{
     var b=await f(A+'/branches')||[],j=await f(A+'/journal?limit=30')||[],st=await f(A+'/stats');
-    document.getElementById('uptime').textContent='uptime '+u(st.uptime||'');
-    document.getElementById('stats').innerHTML=[
-      [st.ready||0,'active','text-cyan-400','Branches'],[st.error||0,'failed clones','text-red-400','Errors'],
-      [st.dropped||0,'archived','text-slate-500','Dropped'],[s((st.total_size_mb||0)*1048576),'TTL '+st.ttl,'text-emerald-400','Total Size']
-    ].map(function(x){return'<div class="glass card p-4"><div class="text-3xl font-bold '+x[2]+'">'+x[0]+'</div><div class="text-xs text-slate-500 mt-1">'+x[3]+'</div><div class="text-xs text-slate-600">'+x[1]+'</div></div>'}).join('');
-    var active=b.filter(function(x){return x.state==='ready'||x.state==='creating'});
-    var m={};b.forEach(function(x){(m[x.base_db]=m[x.base_db]||[]).push(x)});
-    var th='';Object.keys(m).forEach(function(base){
-      th+='<div class="relative pl-8 py-1"><div class="branch-node branch-node-active"></div><div class="branch-tree-line"></div><span class="text-slate-400 text-xs">source</span> <span class="font-medium">'+base+'</span></div>';
-      m[base].forEach(function(x){
-        var cls=x.state==='ready'?'cursor-pointer hover:text-cyan-300':x.state==='dropped'?'opacity-40':'';
-        th+='<div class="relative pl-8 py-1 '+cls+'" onclick="sel(\x27'+x.name+'\x27)"><div class="branch-node '+(x.state==='ready'?'branch-node-active':'')+'"></div>'+d(x.state)+' <span class="text-slate-300">'+x.branch_id+'</span></div>';
-      });
-    });
-    if(Object.keys(m).length===0) th='<p class="text-slate-600 text-xs">No branches yet. Connect with a <span class="inline-code">__branch</span> suffix to create one.</p>';
-    document.getElementById('tree').innerHTML=th;
-    document.getElementById('journal-list').innerHTML=(j||[]).slice(0,20).map(function(x){return'<div class="flex gap-3 text-xs"><span class="text-slate-500 w-14">'+t(x.created_at)+'</span><span class="text-slate-400 w-20">'+x.event.replace('_',' ')+'</span><span class="text-slate-300">'+x.branch_name+'</span></div>'}).join('');
-    if(active.length>0) sel(active[0].name);
-  }catch(e){document.getElementById('stats').innerHTML='<div class="glass p-4 text-red-400">'+e.message+'</div>'}
-  try{await f('/health');document.getElementById('db-status').className='text-green-400'}catch(e){document.getElementById('db-status').className='text-red-400'}
+    setText('uptime','uptime '+u(st.uptime||''));
+    renderStats(st);
+    data.branches=b;data.stats=st;data.journal=j;
+    renderTree(b);
+    renderActivity(j);
+    if(selected){
+      var br=b.find(function(x){return x.name===selected});
+      if(br){
+        try{var div=await f(A+'/branches/'+encodeURIComponent(selected)+'/divergence')}catch(e){div=null}
+        renderDetail(br,div);
+      }
+    }else if(b.length>0)sel(b[0].name);
+  }catch(e){console.warn('load failed',e)}
 }
 
 async function sel(name){
-  var detail=document.getElementById('detail');
-  detail.innerHTML='<p class="text-slate-500 text-sm animate-pulse">Loading...</p>';
-  try{
-    var br=await f(A+'/branches/'+encodeURIComponent(name));
-    var div=null;try{div=await f(A+'/branches/'+encodeURIComponent(name)+'/divergence')}catch(e){}
-    var sc={ready:'text-green-400',creating:'text-amber-400',error:'text-red-400',dropped:'text-slate-500'};
-    var h='<div class="space-y-4"><div class="flex justify-between items-start"><div><h3 class="text-lg font-semibold text-white">'+br.branch_id+'</h3><p class="text-xs text-slate-500">'+br.base_db+' &#x2192; '+br.name+'</p></div><span class="text-sm font-medium '+(sc[br.state]||'text-slate-500')+'">'+d(br.state)+'</span></div><div class="grid grid-cols-3 gap-3"><div class="glass p-3 text-center"><div class="text-xl text-cyan-400">'+(br.table_count||0)+'</div><div class="text-xs text-slate-500">tables</div></div><div class="glass p-3 text-center"><div class="text-xl text-emerald-400">'+s(br.size_bytes)+'</div><div class="text-xs text-slate-500">size</div></div><div class="glass p-3 text-center"><div class="text-xl text-amber-400">'+a(br.last_access)+'</div><div class="text-xs text-slate-500">last access</div></div></div>';
-    if(div){h+='<div class="glass p-3 text-sm"><p class="text-xs text-slate-400 mb-2">Divergence from '+div.source_db+'</p><div class="flex gap-2 mb-2"><span class="text-xs '+(div.schema_match?'text-green-400':'text-red-400')+'">schema: '+(div.schema_match?'match OK':'differs')+'</span></div>';
-      if(div.tables_added&&div.tables_added.length)h+='<p class="text-xs text-amber-400">+'+div.tables_added.join(', ')+'</p>';
-      if(div.tables_dropped&&div.tables_dropped.length)h+='<p class="text-xs text-red-400">-'+div.tables_dropped.join(', ')+'</p>';
-      if(div.row_diffs&&div.row_diffs.length)h+='<div class="text-xs mt-1 text-slate-500">rows: '+div.row_diffs.map(function(d){return d.table+' '+(d.delta>0?'+':'')+d.delta}).join(', ')+'</div>';
-      else h+='<p class="text-xs text-slate-600">rows: match</p>';
-      h+='</div>';
-    }
-    if(br.clone_error)h+='<div class="text-xs text-red-400 bg-red-400/10 rounded-lg p-3">'+br.clone_error+'</div>';
-    h+='</div>';detail.innerHTML=h;
-  }catch(e){detail.innerHTML='<p class="text-sm text-red-400">Failed to load: '+e.message+'</p>'}
+  selected=name;
+  var br=data.branches.find(function(x){return x.name===name});
+  if(!br)return;
+  try{var div=await f(A+'/branches/'+encodeURIComponent(name)+'/divergence')}catch(e){div=null}
+  renderDetail(br,div);
+  renderTree(data.branches);
 }
 
-renderTabs();nav(0);setInterval(function(){if(tab===0)loadDashboard()},10000);
+// Patch loop — smooth 10s updates, no flickering
+function patch(){
+  loadDashboard().then(function(){
+    // Update TTL countdowns
+    var elems=document.querySelectorAll('.countdown');
+    for(var i=0;i<elems.length;i++){
+      var br=data.branches.find(function(x){return x.name===selected});
+      if(br&&br.expires_at){
+        var left=Math.max(0,new Date(br.expires_at).getTime()-Date.now());
+        var txt=left<6e4?Math.round(left/1000)+'s':Math.round(left/6e4)+'m';
+        elems[i].textContent='Expires in '+txt;
+      }
+    }
+    renderTree(data.branches); // update TTL badges on tree
+  });
+}
+
+// Nav
+document.addEventListener('DOMContentLoaded',function(){
+  var nav=document.createElement('nav');
+  nav.id='tabs-row';
+  nav.className='flex gap-1 mb-4';
+  nav.innerHTML='<span class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg cursor-pointer" style="color:var(--acc);font-weight:500" onclick="showDashboard()"><i class="lucide" data-lucide="columns-2" style="width:13px;height:13px"></i> Dashboard</span> <span class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg cursor-pointer text-slate-500 hover:text-slate-300" onclick="showDocs()"><i class="lucide" data-lucide="book-open" style="width:13px;height:13px"></i> Docs</span>';
+  document.querySelector('header').after(nav);
+  lucide.createIcons();
+  showDashboard();
+});
+
+function showDashboard(){
+  document.getElementById('page-docs').classList.add('hidden');
+  document.getElementById('dashboard-panel').style.display='';
+  var tabs=document.querySelectorAll('#tabs-row span');
+  if(tabs[0]){tabs[0].style.color='var(--acc)';tabs[0].style.fontWeight='500'}
+  if(tabs[1]){tabs[1].style.color='var(--muted)';tabs[1].style.fontWeight='400'}
+  loadDashboard();
+}
+
+function showDocs(){
+  document.getElementById('page-docs').classList.remove('hidden');
+  document.getElementById('dashboard-panel').style.display='none';
+  var tabs=document.querySelectorAll('#tabs-row span');
+  if(tabs[0]){tabs[0].style.color='var(--muted)';tabs[0].style.fontWeight='400'}
+  if(tabs[1]){tabs[1].style.color='var(--acc)';tabs[1].style.fontWeight='500'}
+}
+
+// Kick off
+lucide.createIcons();
+showDashboard();
+setInterval(patch,10000);
 `

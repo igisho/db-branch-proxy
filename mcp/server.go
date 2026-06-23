@@ -158,6 +158,11 @@ func (s *Server) apiBranches(w http.ResponseWriter, r *http.Request) {
 	list, err := s.branches.List(r.Context(), state)
 	if err != nil { writeJSON(w, 500, map[string]string{"error": err.Error()}); return }
 	if list == nil { list = []backend.BranchRow{} }
+	// Inject expires_at = last_access + TTL.
+	for i := range list {
+		t := list[i].LastAccess.Add(s.cfg.TTL)
+		list[i].ExpiresAt = &t
+	}
 	writeJSON(w, 200, list)
 }
 
@@ -174,7 +179,11 @@ func (s *Server) apiBranchDetail(w http.ResponseWriter, r *http.Request) {
 	br, err := s.branches.List(r.Context(), "")
 	if err != nil { writeJSON(w, 500, map[string]string{"error": err.Error()}); return }
 	for _, b := range br {
-		if b.Name == name { writeJSON(w, 200, b); return }
+		if b.Name == name {
+			t := b.LastAccess.Add(s.cfg.TTL)
+			b.ExpiresAt = &t
+			writeJSON(w, 200, b); return
+		}
 	}
 	writeJSON(w, 404, map[string]string{"error": "not found"})
 }

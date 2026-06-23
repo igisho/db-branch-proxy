@@ -32,6 +32,7 @@ type BranchRow struct {
 	SizeBytes  int64     `json:"size_bytes"`
 	CreatedAt  time.Time `json:"created_at"`
 	LastAccess time.Time `json:"last_access"`
+	ExpiresAt  *time.Time `json:"expires_at"`
 	DroppedAt  *time.Time `json:"dropped_at,omitempty"`
 	CloneError string    `json:"clone_error,omitempty"`
 }

@@ -4,89 +4,99 @@ import (
 	"net/http"
 )
 
-// serveUI renders the complete dashboard HTML with docs embedded.
 func serveUI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(200)
 	w.Write([]byte(pageShell(dashboardJS, docsHTML)))
 }
 
-// pageShell wraps JS and docs content in the full HTML shell.
-// Uses string concatenation (not Sprintf) to avoid %% escaping issues.
 func pageShell(js, docs string) []byte {
-	html := `<!DOCTYPE html>
+	h := `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DB Branch Proxy</title>
-<script src="https://cdn.tailwindcss.com"><` + `/script>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='28' font-size='28'>&#x2B21;</text></svg>">
+<link rel="stylesheet" href="https://unpkg.com/lucide-static@latest/font/lucide.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='28' font-size='28'>🔄</text></svg>">
 <style>
-:root{--bg:#0a0a0f;--glass:rgba(255,255,255,.03);--glass-hover:rgba(255,255,255,.06);--glass-border:rgba(255,255,255,.06);--acc:#22d3ee;--acc-glow:rgba(34,211,238,.15)}
-*{box-sizing:border-box;margin:0;padding:0}
-body{background:var(--bg);color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif}
-.glass{background:var(--glass);border:1px solid var(--glass-border);backdrop-filter:blur(20px);border-radius:16px}
-.glass-hover:hover{background:var(--glass-hover);border-color:rgba(255,255,255,.1)}
-.glow-text{color:var(--acc);text-shadow:0 0 20px var(--acc-glow)}
-.card{transition:all .2s ease}
-.card:hover{transform:translateY(-2px);box-shadow:0 8px 32px rgba(0,0,0,.3)}
-.pulse{animation:pulse 2s infinite}
-@keyframes pulse{0%%,100%%{opacity:1}50%%{opacity:.6}}
-.status-dot{width:8px;height:8px;border-radius:50%%;display:inline-block}
-.dot-ready{background:#22c55e;box-shadow:0 0 8px rgba(34,197,94,.5)}
-.dot-error{background:#ef4444;box-shadow:0 0 8px rgba(239,68,68,.5)}
-.dot-creating{background:#f59e0b;animation:pulse 1s infinite}
-.dot-dropped{background:#6b7280}
-.branch-tree-line{position:absolute;left:20px;top:40px;bottom:0;width:2px;background:linear-gradient(180deg,var(--acc) 0%%,transparent 100%%)}
-.branch-node{position:absolute;left:14px;top:20px;width:14px;height:14px;border-radius:50%%;border:2px solid var(--acc);background:var(--bg)}
-.branch-node-active{background:var(--acc);box-shadow:0 0 12px var(--acc-glow)}
-.fade-in{animation:fadeIn .5s ease-out}
-@keyframes fadeIn{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
-::-webkit-scrollbar{width:6px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:rgba(255,255,255,.1);border-radius:3px}
-.tab{transition:all .2s;border-bottom:2px solid transparent;padding:8px 20px;cursor:pointer;font-size:14px;color:#64748b}
-.tab.active{color:var(--acc);border-bottom-color:var(--acc)}
-.tab:hover{color:#94a3b8}
-.code-block{background:rgba(0,0,0,.4);border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:16px;overflow-x:auto;font-family:'JetBrains Mono','Fira Code',monospace;font-size:13px;line-height:1.6}
-.code-block .k{color:#c084fc}.code-block .s{color:#4ade80}.code-block .c{color:#64748b}.code-block .v{color:#facc15}
-.inline-code{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);border-radius:4px;padding:2px 6px;font-family:monospace;font-size:13px}
-.prose{line-height:1.8}.prose h2{font-size:20px;font-weight:600;margin-top:32px;margin-bottom:12px;color:#f1f5f9}
+:root{--bg:#050510;--fg:#e2e8f0;--muted:#64748b;--acc:#22d3ee;--acc2:#a78bfa;--glass:rgba(255,255,255,.03);--glass-b:rgba(255,255,255,.05);--glass-h:rgba(255,255,255,.08);--red:#ef4444;--green:#22c55e;--amber:#f59e0b}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,-apple-system,sans-serif;overflow-x:hidden}
+.glass{background:var(--glass);border:1px solid var(--glass-b);backdrop-filter:blur(20px);border-radius:14px;transition:all .3s ease}
+.glass-h:hover{background:var(--glass-h);border-color:rgba(255,255,255,.12);transform:translateY(-1px)}
+.stat{transition:all .4s ease}
+.stat.updating{transform:scale(1.02)}
+.mono{font-family:'SF Mono','Fira Code','JetBrains Mono',monospace}
+.fade{animation:fadeIn .4s ease}
+@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+::-webkit-scrollbar{width:5px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:rgba(255,255,255,.06);border-radius:3px}
+.tree-line{stroke:rgba(34,211,238,.2);stroke-width:2;fill:none}
+.tree-node{cursor:pointer;transition:all .2s}
+.tree-node:hover .tree-label{color:var(--acc)}
+.tree-label{font-size:13px;fill:var(--muted);transition:fill .2s}
+.tree-label.active{fill:var(--acc)}
+.tree-dot{transition:r .3s}
+.tree-dot.expiring{animation:pulse 1.5s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+.detail-row{transition:opacity .3s}
+.detail-row.enter{animation:fadeIn .3s ease}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:6px;font-size:12px;font-weight:500}
+.badge-ready{background:rgba(34,197,94,.12);color:var(--green)}
+.badge-creating{background:rgba(245,158,11,.12);color:var(--amber)}
+.badge-error{background:rgba(239,68,68,.12);color:var(--red)}
+.badge-dropped{background:rgba(100,116,139,.12);color:var(--muted)}
+.countdown{font-variant-numeric:tabular-nums;transition:color .3s}
+.countdown.warning{color:var(--amber)}
+.countdown.danger{color:var(--red)}
+.lucide{width:16px;height:16px;vertical-align:-3px}
+.lucide-lg{width:20px;height:20px}
+.lucide-xl{width:28px;height:28px}
+.inline-code{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);border-radius:4px;padding:2px 6px;font-size:13px}
+.prose{line-height:1.8}.prose h2{font-size:20px;font-weight:600;margin-top:28px;margin-bottom:12px;color:#f1f5f9}
 .prose h3{font-size:16px;font-weight:600;margin-top:20px;margin-bottom:8px;color:#e2e8f0}
-.prose p{margin-bottom:12px;color:#94a3b8}.prose ul{margin-bottom:12px;padding-left:20px;color:#94a3b8}
-.prose li{margin-bottom:4px}.prose strong{color:#e2e8f0}
-table{width:100%%;font-size:13px;border-collapse:collapse}
-th{text-align:left;border-bottom:1px solid rgba(255,255,255,.06);padding:8px 12px;color:#94a3b8}
+.prose p,.prose li{margin-bottom:10px;color:var(--muted)}.prose strong{color:var(--fg)}
+.prose ul{padding-left:20px;margin-bottom:10px}
+.code-block{background:rgba(0,0,0,.4);border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:14px;overflow-x:auto;font-size:13px;line-height:1.6}
+.code-block .k{color:#c084fc}.code-block .s{color:#4ade80}.code-block .c{color:#64748b}.code-block .v{color:#facc15}
+table{width:100%;font-size:13px;border-collapse:collapse}
+th{text-align:left;border-bottom:1px solid rgba(255,255,255,.06);padding:8px 12px;color:var(--muted)}
 td{padding:8px 12px;border-bottom:1px solid rgba(255,255,255,.04)}
 </style>
 </head>
-<body class="min-h-screen p-6 md:p-10">
-<div class="max-w-6xl mx-auto">
-<header class="flex flex-col md:flex-row md:items-end justify-between mb-8 gap-4">
-<div><h1 class="text-3xl font-bold" style="letter-spacing:-.5px"><span class="glow-text">&#x2B21;</span> DB Branch Proxy</h1>
-<p class="text-slate-400 mt-1 text-sm">Branch isolation for agentic development</p></div>
-<div class="flex items-center gap-6 text-sm text-slate-500">
-<div id="uptime" class="text-slate-400">--</div>
-<div>Proxy: <span id="px-status" class="text-green-400">&#x25CF;</span></div>
-<div>DB: <span id="db-status" class="text-green-400">&#x25CF;</span></div>
-</div></header>
-<nav id="tabs" class="flex gap-1 mb-8"></nav>
-<div id="page-dashboard" class="hidden">
-<div id="stats" class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8 fade-in"></div>
-<div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-<div class="lg:col-span-1"><div class="glass p-5 h-full"><h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4">Branch Tree</h2><div id="tree" class="space-y-1 text-sm"></div></div></div>
-<div class="lg:col-span-2 space-y-6">
-<div id="detail" class="glass p-5 fade-in" style="min-height:200px"><p class="text-slate-500 text-sm">Select a branch to view details</p></div>
-<div class="glass p-5"><h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4">Recent Events</h2><div id="journal-list" class="space-y-2 text-sm"></div></div>
-</div></div></div>
-<div id="page-docs" class="hidden prose">`
-	html += docs
-	html += `</div>
+<body class="min-h-screen p-4 md:p-8">
+<div class="max-w-5xl mx-auto">
+<header class="flex flex-col sm:flex-row sm:items-end justify-between mb-6 gap-3">
+  <div><h1 class="text-2xl font-bold tracking-tight"><i class="lucide lucide-lg" data-lucide="git-branch" style="color:var(--acc);width:22px;height:22px"></i> DB Branch Proxy</h1>
+  <p class="text-xs text-slate-500 mt-0.5">Branch isolation for agentic development</p></div>
+  <div class="flex items-center gap-4 text-xs text-slate-500">
+    <span id="uptime" class="text-slate-400 tabular-nums">--</span>
+  </div>
+</header>
+
+<div id="dashboard-panel">
+<div id="stats-row" class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6"></div>
+
+<div class="grid grid-cols-1 lg:grid-cols-5 gap-4">
+  <div class="lg:col-span-3 glass p-4">
+    <div class="flex items-center gap-2 mb-3"><i class="lucide" data-lucide="git-graph" style="color:var(--acc)"></i><span class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Branch Tree</span></div>
+    <svg id="tree-svg" width="100%" viewBox="0 0 800 300" style="max-height:320px"></svg>
+  </div>
+  <div class="lg:col-span-2 space-y-4">
+    <div id="detail-panel" class="glass p-4" style="min-height:160px">
+      <p class="text-xs text-slate-600">Select a branch to view details</p>
+    </div>
+    <div class="glass p-4">
+      <div class="flex items-center gap-2 mb-3"><i class="lucide" data-lucide="list" style="color:var(--acc)"></i><span class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Activity</span></div>
+      <div id="activity" class="space-y-1.5 text-xs max-h-48 overflow-y-auto"></div>
+    </div>
+  </div>
 </div>
-<script>`
-	html += js
-	html += `</script>
+
+<div id="page-docs" class="hidden prose mt-8">` + docs + `</div>
+</div>
+<script src="https://unpkg.com/lucide@latest"></script>
+<script>` + js + `</script>
 </body></html>`
-	return []byte(html)
+	return []byte(h)
 }
-
-
