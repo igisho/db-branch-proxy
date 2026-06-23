@@ -123,6 +123,16 @@ func (m *mockBackend) LogEvent(_ context.Context, branchName, event, details str
 func (m *mockBackend) Journal(_ context.Context, limit int) ([]backend.JournalEvent, error) {
 	return m.journal, nil
 }
+func (m *mockBackend) PurgeDropped(_ context.Context) (int64, int64, error) {
+	var deleted int64
+	for name, br := range m.branches {
+		if br.State == "dropped" {
+			delete(m.branches, name)
+			deleted++
+		}
+	}
+	return deleted, 0, nil
+}
 
 func (m *mockBackend) TableCount(_ context.Context, dbName string) (int, error) { return 5, nil }
 func (m *mockBackend) SizeBytes(_ context.Context, dbName string) (int64, error) { return 14000000, nil }

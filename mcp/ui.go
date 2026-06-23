@@ -89,7 +89,10 @@ td{padding:8px 12px;border-bottom:1px solid rgba(255,255,255,.04)}
       <p class="text-xs text-slate-600">Select a branch to view details</p>
     </div>
     <div class="glass p-4">
-      <div class="flex items-center gap-2 mb-3"><i class="lucide" data-lucide="list" style="color:var(--acc)"></i><span class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Activity</span></div>
+      <div class="flex items-center justify-between gap-3 mb-3">
+        <div class="flex items-center gap-2"><i class="lucide" data-lucide="list" style="color:var(--acc)"></i><span class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Activity</span></div>
+        <button id="purge-dropped" onclick="purgeDropped()" class="text-[11px] px-2 py-1 rounded-lg" style="background:rgba(239,68,68,.08);color:#fca5a5;border:1px solid rgba(239,68,68,.18)">Purge dropped</button>
+      </div>
       <div id="activity" class="space-y-1.5 text-xs max-h-48 overflow-y-auto"></div>
     </div>
   </div>

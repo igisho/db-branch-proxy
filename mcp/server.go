@@ -31,6 +31,7 @@ func Start(cfg config.Config, bm *branch.Manager) error {
 
 	// REST API for dashboard.
 	mux.HandleFunc("/api/branches", s.apiBranches)
+	mux.HandleFunc("/api/branches/purge-dropped", s.apiPurgeDropped)
 	mux.HandleFunc("/api/branches/", s.apiBranchDetail)
 	mux.HandleFunc("/api/journal", s.apiJournal)
 	mux.HandleFunc("/api/stats", s.apiStats)
@@ -154,6 +155,10 @@ func (s *Server) runTool(name string, args map[string]interface{}) (string, erro
 // ---- REST API ----
 
 func (s *Server) apiBranches(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, 405, map[string]string{"error": "GET required"})
+		return
+	}
 	state := r.URL.Query().Get("state")
 	list, err := s.branches.List(r.Context(), state)
 	if err != nil { writeJSON(w, 500, map[string]string{"error": err.Error()}); return }
@@ -164,6 +169,23 @@ func (s *Server) apiBranches(w http.ResponseWriter, r *http.Request) {
 		list[i].ExpiresAt = &t
 	}
 	writeJSON(w, 200, list)
+}
+
+func (s *Server) apiPurgeDropped(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]string{"error": "POST required"})
+		return
+	}
+	branchesDeleted, journalDeleted, err := s.branches.PurgeDropped(r.Context())
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]interface{}{
+		"status":           "ok",
+		"branches_deleted": branchesDeleted,
+		"journal_deleted":  journalDeleted,
+	})
 }
 
 func (s *Server) apiBranchDetail(w http.ResponseWriter, r *http.Request) {

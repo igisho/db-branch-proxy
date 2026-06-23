@@ -77,6 +77,19 @@ func (s *stubBackend) LogEvent(_ context.Context, branchName, event, details str
 	return nil
 }
 func (s *stubBackend) Journal(_ context.Context, limit int) ([]backend.JournalEvent, error) { return s.journal, nil }
+func (s *stubBackend) PurgeDropped(_ context.Context) (int64, int64, error) {
+	var kept []backend.BranchRow
+	var deleted int64
+	for _, br := range s.branches {
+		if br.State == "dropped" {
+			deleted++
+			continue
+		}
+		kept = append(kept, br)
+	}
+	s.branches = kept
+	return deleted, 0, nil
+}
 func (s *stubBackend) TableCount(_ context.Context, dbName string) (int, error)           { return 3, nil }
 func (s *stubBackend) SizeBytes(_ context.Context, dbName string) (int64, error)          { return 5000000, nil }
 func (s *stubBackend) Divergence(_ context.Context, source, branch string) (*backend.DivergenceReport, error) {
@@ -198,6 +211,19 @@ func TestAPIStats(t *testing.T) {
 	w := httptest.NewRecorder()
 	s.apiStats(w, httptest.NewRequest(http.MethodGet, "/api/stats", nil))
 	if w.Code != 200 { t.Fatalf("api/stats returned %d", w.Code) }
+}
+
+func TestAPIPurgeDropped(t *testing.T) {
+	s := newTestServer(t)
+	s.branches.GetOrCreate(context.Background(), "testdb", "keep")
+	s.branches.GetOrCreate(context.Background(), "testdb", "gone")
+	if err := s.branches.Drop(context.Background(), "testdb__gone"); err != nil { t.Fatal(err) }
+	w := httptest.NewRecorder()
+	s.apiPurgeDropped(w, httptest.NewRequest(http.MethodPost, "/api/branches/purge-dropped", nil))
+	if w.Code != 200 { t.Fatalf("api/purge-dropped returned %d", w.Code) }
+	list, err := s.branches.List(context.Background(), "")
+	if err != nil { t.Fatal(err) }
+	if len(list) != 1 || list[0].Name != "testdb__keep" { t.Fatalf("unexpected branches after purge: %+v", list) }
 }
 
 func TestUIThatItRenders(t *testing.T) {

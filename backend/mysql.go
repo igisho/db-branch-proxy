@@ -284,6 +284,32 @@ func (m *MySQLBackend) Journal(ctx context.Context, limit int) ([]JournalEvent, 
 	return result, rows.Err()
 }
 
+func (m *MySQLBackend) PurgeDropped(ctx context.Context) (branchesDeleted, journalDeleted int64, err error) {
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx,
+		"DELETE j FROM `__db_branch_proxy`.`clone_journal` j JOIN `__db_branch_proxy`.`branches` b ON b.name=j.branch_name WHERE b.state='dropped'")
+	if err != nil {
+		return 0, 0, err
+	}
+	journalDeleted, _ = res.RowsAffected()
+
+	res, err = tx.ExecContext(ctx, "DELETE FROM `__db_branch_proxy`.`branches` WHERE state='dropped'")
+	if err != nil {
+		return 0, journalDeleted, err
+	}
+	branchesDeleted, _ = res.RowsAffected()
+
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return branchesDeleted, journalDeleted, nil
+}
+
 // ---- Statistics ----
 
 func (m *MySQLBackend) TableCount(ctx context.Context, dbName string) (int, error) {

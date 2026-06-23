@@ -382,6 +382,23 @@ func TestJournalCustomLimit(t *testing.T) {
 	if len(events) != 2 { t.Errorf("len = %d", len(events)) }
 }
 
+func TestPurgeDropped(t *testing.T) {
+	mb, mock := newTestBackend(t)
+	mock.ExpectBegin()
+	mock.ExpectExec("DELETE j FROM `__db_branch_proxy`.`clone_journal` j JOIN `__db_branch_proxy`.`branches` b ON b.name=j.branch_name WHERE b.state='dropped'").
+		WillReturnResult(sqlmock.NewResult(0, 4))
+	mock.ExpectExec("DELETE FROM `__db_branch_proxy`.`branches` WHERE state='dropped'").
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectCommit()
+
+	branchesDeleted, journalDeleted, err := mb.PurgeDropped(context.Background())
+	if err != nil { t.Fatal(err) }
+	if branchesDeleted != 2 || journalDeleted != 4 {
+		t.Fatalf("got branches=%d journal=%d", branchesDeleted, journalDeleted)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil { t.Fatal(err) }
+}
+
 // ---- Statistics ----
 
 func TestTableCount(t *testing.T) {

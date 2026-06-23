@@ -85,6 +85,7 @@ func (s *Server) handle(client net.Conn) {
 		return
 	}
 	if isSSLRequest(hs) {
+		log.Debug("ssl_request")
 		if _, err := mysqlConn.Write(hs); err != nil {
 			log.WithError(err).Error("Forward SSL request")
 			return
@@ -97,6 +98,7 @@ func (s *Server) handle(client net.Conn) {
 		}
 		clientConn = clientTLS
 		mysqlConn = mysqlTLS
+		log.Debug("tls_established")
 
 		hs, err = readMySQLPacket(clientConn)
 		if err != nil {
@@ -106,6 +108,7 @@ func (s *Server) handle(client net.Conn) {
 	}
 	userName, dbName := extractHandshakeDB(hs)
 	log = log.WithField("db", dbName).WithField("user", userName)
+	log.Debug("handshake_db")
 
 	// ---- Phase 3: If branch, ensure clone + grants exist ----
 	if s.bm != nil && dbName != "" && s.bm.IsBranch(dbName) {

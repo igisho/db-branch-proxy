@@ -24,6 +24,7 @@ function ttl(t){
 }
 
 function setText(id,val){var e=document.getElementById(id);if(e&&e.textContent!==val){e.textContent=val}}
+function setDisabled(id,disabled,label){var e=document.getElementById(id);if(!e)return;e.disabled=!!disabled;e.style.opacity=disabled?'.55':'1';e.style.cursor=disabled?'default':'pointer';if(label)e.textContent=label}
 
 function renderStats(st){
   var items=[
@@ -165,6 +166,16 @@ async function loadDashboard(){
   }catch(e){console.warn('load failed',e)}
 }
 async function sel(name){selected=name;var br=activeBranches(data.branches).find(function(x){return x.name===name});if(!br){selected=null;renderDetail(null,null);renderTree(data.branches);return}var div=null;try{div=await f(A+'/branches/'+encodeURIComponent(name)+'/divergence')}catch(e){}renderDetail(br,div);renderTree(data.branches)}
+async function purgeDropped(){
+  if(!confirm('Purge dropped branch history?'))return;
+  setDisabled('purge-dropped',true,'Purging...');
+  try{
+    await fetch(A+'/branches/purge-dropped',{method:'POST'}).then(function(r){if(!r.ok)throw Error(r.status);return r.json()});
+    selected=null;
+    await loadDashboard();
+  }catch(e){console.warn('purge failed',e);alert('Purge failed');}
+  finally{setDisabled('purge-dropped',false,'Purge dropped')}
+}
 function patch(){loadDashboard()}
 
 function setupNav(){

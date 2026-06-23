@@ -228,6 +228,10 @@ func (m *Manager) Journal(ctx context.Context, limit int) ([]backend.JournalEven
 	return m.backend.Journal(ctx, limit)
 }
 
+func (m *Manager) PurgeDropped(ctx context.Context) (int64, int64, error) {
+	return m.backend.PurgeDropped(ctx)
+}
+
 func (m *Manager) CleanupLoop(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

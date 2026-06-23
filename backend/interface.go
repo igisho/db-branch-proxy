@@ -84,6 +84,7 @@ type Backend interface {
 	// Journal
 	LogEvent(ctx context.Context, branchName, event, details string) error
 	Journal(ctx context.Context, limit int) ([]JournalEvent, error)
+	PurgeDropped(ctx context.Context) (branchesDeleted, journalDeleted int64, err error)
 
 	// Statistics
 	TableCount(ctx context.Context, dbName string) (int, error)
