@@ -6,8 +6,8 @@ stages:
 
 variables:
   PROJECT_NAME: "db-branch-proxy"
-  PROXY_PORT: "5009"
-  MCP_PORT: "9081"
+  PROXY_HOST_PORT: "5009"
+  MCP_HOST_PORT: "9081"
 
 # --- Test stage ---
 test:
@@ -42,28 +42,30 @@ deploy:
     - echo "Stopping old container if running..."
     - docker stop $PROJECT_NAME || true
     - docker rm $PROJECT_NAME || true
-    - echo "Starting container on port $PROXY_PORT..."
+    - echo "Deploying — proxy :$PROXY_HOST_PORT, MCP+UI :$MCP_HOST_PORT"
     - >-
       docker run -d
       --name $PROJECT_NAME
+      --restart unless-stopped
       --log-driver=json-file
       -e TZ="Europe/Bratislava"
-      -e DB_BRANCH_PROXY_PORT=3308
-      -e DB_BRANCH_MCP_PORT=9080
-      -e DB_BRANCH_DB_HOST=$DB_HOST
-      -e DB_BRANCH_DB_PORT=$DB_PORT
-      -e DB_BRANCH_DB_USER=$DB_USER
-      -e DB_BRANCH_DB_PASSWORD=$DB_PASSWORD
+      -e PROXY_PORT=5009
+      -e MCP_PORT=9081
+      -e DB_HOST=$DB_HOST
+      -e DB_PORT=$DB_PORT
+      -e DB_USER=$DB_USER
+      -e DB_PASSWORD=$DB_PASSWORD
       -e DB_BRANCH_SOURCE_GUARD=${DB_SOURCE_GUARD:-align-test}
       -e DB_BRANCH_TTL="30m"
       -e DB_BRANCH_LOG_LEVEL="info"
       -e HOST_OS="Unraid"
       -e HOST_CONTAINERNAME=$PROJECT_NAME
       -l net.unraid.docker.managed=dockerman
-      -p $PROXY_PORT:3308/tcp
-      -p $MCP_PORT:9080/tcp
+      -p $PROXY_HOST_PORT:5009/tcp
+      -p $MCP_HOST_PORT:9081/tcp
       $PROJECT_NAME:latest
-    - echo "Container started — proxy on port $PROXY_PORT, MCP on port $MCP_PORT"
+    - sleep 1
+    - echo "Done. Proxy=:$PROXY_HOST_PORT  Dashboard=http://unraid:$MCP_HOST_PORT/ui/"
     - sleep 3
     - docker ps --filter "name=$PROJECT_NAME" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
   when: manual

@@ -50,6 +50,7 @@ docker run -d \
   -e DB_USER=root \
   -e DB_PASSWORD=your-pass \
   -e DB_BRANCH_SOURCE_GUARD=myapp,align-test \
+  -e LOG_LEVEL=info \
   db-branch-proxy:latest
 
 # 2. Connect (change only the database name)
@@ -128,19 +129,19 @@ All via environment variables:
 
 | Variable | Default | Notes |
 |----------|---------|-------|
-| `DB_HOST` | `localhost` | MySQL server |
-| `DB_PORT` | `3306` | MySQL port |
+| `PROXY_PORT` | `5009` | MySQL proxy listen port |
+| `MCP_PORT` | `9081` | Dashboard + MCP API port |
+| `DB_HOST` | `localhost` | MySQL server host |
+| `DB_PORT` | `3306` | MySQL server port |
 | `DB_USER` | `root` | Needs CREATE/DROP DATABASE |
 | `DB_PASSWORD` | — | |
-| `PROXY_PORT` | `5009` | MySQL proxy port |
-| `MCP_PORT` | `9081` | Dashboard + MCP API |
 | `DB_BRANCH_TTL` | `30m` | Auto-drop inactive after |
 | `DB_BRANCH_CLEANUP_INTERVAL` | `5m` | Expiry check frequency |
-| `DB_BRANCH_SOURCE_GUARD` | *(all)* | Allowlist: `align-test,staging` |
 | `DB_BRANCH_SEPARATOR` | `__` | Branch name separator |
+| `DB_BRANCH_SOURCE_GUARD` | *(all)* | Allowlist: `align-test,staging` |
 | `DB_BRANCH_CLONE_TIMEOUT` | `5m` | Max clone duration |
 | `DB_BRANCH_CLEANUP_ON_EXIT` | `false` | Drop all on shutdown |
-| `DB_BRANCH_LOG_LEVEL` | `info` | debug/info/warn/error |
+| `LOG_LEVEL` | `info` | debug/info/warn/error |
 
 ### SourceGuard
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -20,21 +19,17 @@ func main() {
 	cfg := config.Load()
 	cfg.SetupLogging()
 
-	var sourceGuard map[string]bool
-	if raw := os.Getenv("DB_BRANCH_SOURCE_GUARD"); raw != "" {
-		sourceGuard = make(map[string]bool)
-		for _, db := range strings.Split(raw, ",") {
-			db = strings.TrimSpace(db)
-			if db != "" { sourceGuard[db] = true }
-		}
+	sourceGuard := make(map[string]bool, len(cfg.SourceGuard))
+	for _, db := range cfg.SourceGuard {
+		sourceGuard[db] = true
 	}
 
 	logrus.WithFields(logrus.Fields{
-		"proxy_port":   cfg.ProxyPort,
-		"mcp_port":     cfg.MCPPort,
-		"db_addr":      cfg.DBAddr(),
-		"ttl":          cfg.TTL.String(),
-		"source_guard": mapKeys(sourceGuard),
+		"proxy_port": cfg.ProxyPort,
+		"mcp_port":   cfg.MCPPort,
+		"db_addr":    cfg.DBAddr(),
+		"ttl":        cfg.TTL.String(),
+		"guard":      cfg.SourceGuard,
 	}).Info("DB Branch Proxy starting")
 
 	db, err := backend.NewMySQL(backend.ConnectionConfig{
@@ -46,7 +41,6 @@ func main() {
 	}
 	defer db.Close()
 
-	// Bootstrap metadata schema.
 	if err := db.Bootstrap(context.Background()); err != nil {
 		logrus.WithError(err).Fatal("Failed to bootstrap schema")
 	}
@@ -87,11 +81,4 @@ func main() {
 	}
 
 	logrus.Info("Shutdown complete")
-}
-
-func mapKeys(m map[string]bool) []string {
-	if m == nil { return nil }
-	keys := make([]string, 0, len(m))
-	for k := range m { keys = append(keys, k) }
-	return keys
 }
