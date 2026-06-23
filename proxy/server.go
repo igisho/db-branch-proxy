@@ -96,40 +96,16 @@ func (s *Server) handle(client net.Conn) {
 		}
 	}
 
-	// ---- Phase 4: Forward handshake to MySQL (transparent auth) ----
+	// ---- Phase 4: Forward handshake to MySQL ----
 	if _, err := mysql.Write(hs); err != nil {
 		return
 	}
 
-	// ---- Phase 5: Forward auth response to client ----
-	authResp, err := readMySQLPacket(mysql)
-	if err != nil {
-		log.WithError(err).Error("Read auth response")
-		return
-	}
-	if _, err := client.Write(authResp); err != nil {
-		return
-	}
-
-	// Handle auth switch (0xfe - caching_sha2_password)
-	for isAuthSwitch(authResp) {
-		// Forward auth switch to client
-		clientResp, err := readMySQLPacket(client)
-		if err != nil {
-			return
-		}
-		if _, err := mysql.Write(clientResp); err != nil {
-			return
-		}
-		// Forward MySQL's response back
-		authResp, err = readMySQLPacket(mysql)
-		if err != nil {
-			return
-		}
-		if _, err := client.Write(authResp); err != nil {
-			return
-		}
-	}
+	// ---- Phase 5: Transparent auth + query proxying ----
+	// After the client handshake is forwarded, keep the rest of the session
+	// byte-for-byte transparent. MySQL 8 auth (for example
+	// caching_sha2_password) may use multi-step exchanges beyond a single
+	// auth-switch packet, and trying to interpret them here can deadlock.
 
 	// ---- Phase 6: If branch, send COM_INIT_DB on MySQL side ----
 	// The client already sent the DB name in the handshake, but MySQL
@@ -250,10 +226,6 @@ func extractUseFromPacket(raw []byte) string {
 	}
 	db, _ = strings.CutSuffix(db, ";")
 	return strings.TrimSpace(db)
-}
-
-func isAuthSwitch(raw []byte) bool {
-	return len(raw) >= 5 && raw[4] == 0xfe
 }
 
 func readNullTerm(data []byte) (string, int) {
