@@ -7,7 +7,7 @@ stages:
 variables:
   PROJECT_NAME: "db-branch-proxy"
   PROXY_PORT: "5009"
-  MCP_PORT: "9080"
+  MCP_PORT: "9081"
 
 # --- Test stage ---
 test:
