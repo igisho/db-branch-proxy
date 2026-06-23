@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DB Branch Proxy — Dashboard</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  :root { --bg: #0a0a0f; --glass: rgba(255,255,255,0.03); --glass-hover: rgba(255,255,255,0.06); --glass-border: rgba(255,255,255,0.06); --acc: #22d3ee; --acc-glow: rgba(34,211,238,0.15); --accent2: #a78bfa; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: #e2e8f0; font-family: system-ui, -apple-system, sans-serif; }
+  .glass { background: var(--glass); border: 1px solid var(--glass-border); backdrop-filter: blur(20px); border-radius: 16px; }
+  .glow-text { color: var(--acc); text-shadow: 0 0 20px var(--acc-glow); }
+  .card { transition: all 0.2s ease; }
+  .card:hover { transform: translateY(-2px); box-shadow: 0 8px 32px rgba(0,0,0,0.3); }
+  .pulse { animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.6} }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 4px; }
+  .dot-ready { background: #22c55e; box-shadow: 0 0 8px rgba(34,197,94,0.5); }
+  .dot-error { background: #ef4444; box-shadow: 0 0 8px rgba(239,68,68,0.5); }
+  .dot-creating { background: #f59e0b; animation: pulse 1s infinite; }
+  .dot-dropped { background: #6b7280; }
+  .branch-tree-line { position: absolute; left: 20px; top: 40px; bottom: 0; width: 2px; background: linear-gradient(180deg, var(--acc) 0%, transparent 100%); }
+  .branch-node { position: absolute; left: 14px; top: 20px; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--acc); background: var(--bg); }
+  .branch-node-active { background: var(--acc); box-shadow: 0 0 12px var(--acc-glow); }
+  .fade-in { animation: fadeIn 0.5s ease-out; }
+  @keyframes fadeIn { from{opacity:0;transform:translateY(12px)} to{opacity:1;transform:translateY(0)} }
+  ::-webkit-scrollbar { width: 6px; } ::-webkit-scrollbar-track { background: transparent; } ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 3px; }
+  .tab { transition: all 0.2s; border-bottom: 2px solid transparent; padding: 8px 20px; cursor: pointer; font-size: 14px; color: #64748b; }
+  .tab.active { color: var(--acc); border-bottom-color: var(--acc); }
+  .tab:hover { color: #94a3b8; }
+  .inline-code { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; padding: 1px 6px; font-family: monospace; font-size: 12px; }
+</style>
+</head>
+<body class="min-h-screen p-8" style="width:1400px">
+  <div class="mx-auto" style="max-width:1200px">
+    <header class="flex items-end justify-between mb-8">
+      <div>
+        <h1 class="text-3xl font-bold" style="letter-spacing:-0.5px">
+          <span class="glow-text">&#x2B21;</span> DB Branch Proxy
+        </h1>
+        <p class="text-slate-400 mt-1 text-sm">Branch isolation for agentic development</p>
+      </div>
+      <div class="flex gap-6 text-sm text-slate-500">
+        <span class="text-slate-400">uptime 2d 7h 14m</span>
+        <span>Proxy: <span class="text-green-400">&#x25CF;</span></span>
+        <span>DB: <span class="text-green-400">&#x25CF;</span></span>
+      </div>
+    </header>
+
+    <nav class="flex gap-1 mb-8">
+      <span class="tab active">&#x25A0; Dashboard</span>
+      <span class="tab">&#x1F4D6; Documentation</span>
+    </nav>
+
+    <!-- Stats -->
+    <div class="grid grid-cols-4 gap-4 mb-8">
+      <div class="glass card p-4"><div class="text-3xl font-bold text-cyan-400">4</div><div class="text-xs text-slate-500 mt-1">Branches</div><div class="text-xs text-slate-600">active</div></div>
+      <div class="glass card p-4"><div class="text-3xl font-bold text-red-400">0</div><div class="text-xs text-slate-500 mt-1">Errors</div><div class="text-xs text-slate-600">failed clones</div></div>
+      <div class="glass card p-4"><div class="text-3xl font-bold text-slate-500">3</div><div class="text-xs text-slate-500 mt-1">Dropped</div><div class="text-xs text-slate-600">archived</div></div>
+      <div class="glass card p-4"><div class="text-3xl font-bold text-emerald-400">68.2 MB</div><div class="text-xs text-slate-500 mt-1">Total Size</div><div class="text-xs text-slate-600">TTL 30m</div></div>
+    </div>
+
+    <!-- Main: Tree + Detail -->
+    <div class="grid grid-cols-3 gap-6">
+      <!-- Tree -->
+      <div class="col-span-1">
+        <div class="glass p-5" style="min-height:480px">
+          <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4">Branch Tree</h2>
+
+          <div class="relative pl-8 py-1">
+            <div class="branch-node branch-node-active"></div>
+            <div class="branch-tree-line"></div>
+            <span class="text-slate-400 text-xs">source</span> <span class="font-medium">align-test</span>
+          </div>
+
+          <div class="relative pl-8 py-1 cursor-pointer">
+            <div class="branch-node branch-node-active"></div>
+            <span class="status-dot dot-ready"></span> ready <span class="text-slate-300">feature-article-metrics</span>
+          </div>
+
+          <div class="relative pl-8 py-1 cursor-pointer">
+            <div class="branch-node branch-node-active"></div>
+            <span class="status-dot dot-ready"></span> ready <span class="text-slate-300">fix-null-pointer</span>
+          </div>
+
+          <div class="relative pl-8 py-1 cursor-pointer">
+            <div class="branch-node branch-node-active"></div>
+            <span class="status-dot dot-ready"></span> ready <span class="text-slate-300">experiment-new-search</span>
+          </div>
+
+          <div class="relative pl-8 py-1 cursor-pointer">
+            <div class="branch-node"></div>
+            <span class="status-dot dot-creating"></span> creating <span class="text-slate-300">add-i18n-support</span>
+          </div>
+
+          <div class="mt-4 pt-4 border-t border-white/5">
+            <div class="relative pl-8 py-1 opacity-40">
+              <div class="branch-node"></div>
+              <span class="status-dot dot-dropped"></span> dropped <span class="text-slate-500">fix-login-redirect</span>
+            </div>
+            <div class="relative pl-8 py-1 opacity-40">
+              <div class="branch-node"></div>
+              <span class="status-dot dot-dropped"></span> dropped <span class="text-slate-500">add-dark-mode</span>
+            </div>
+            <div class="relative pl-8 py-1 opacity-40">
+              <div class="branch-node"></div>
+              <span class="status-dot dot-dropped"></span> dropped <span class="text-slate-500">perf-indexes</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Detail + Journal -->
+      <div class="col-span-2 space-y-6">
+        <!-- Detail -->
+        <div class="glass p-5">
+          <div class="space-y-4">
+            <div class="flex justify-between items-start">
+              <div>
+                <h3 class="text-lg font-semibold text-white">feature-article-metrics</h3>
+                <p class="text-xs text-slate-500">align-test &#x2192; align-test__feature-article-metrics</p>
+              </div>
+              <span class="text-sm font-medium text-green-400"><span class="status-dot dot-ready"></span> ready</span>
+            </div>
+            <div class="grid grid-cols-3 gap-3">
+              <div class="glass p-3 text-center"><div class="text-xl text-cyan-400">24</div><div class="text-xs text-slate-500">tables</div></div>
+              <div class="glass p-3 text-center"><div class="text-xl text-emerald-400">14.2 MB</div><div class="text-xs text-slate-500">size</div></div>
+              <div class="glass p-3 text-center"><div class="text-xl text-amber-400">12m ago</div><div class="text-xs text-slate-500">last access</div></div>
+            </div>
+            <!-- Divergence -->
+            <div class="glass p-3 text-sm" style="background:rgba(34,197,94,0.04);border-color:rgba(34,197,94,0.1)">
+              <p class="text-xs text-slate-400 mb-2">Divergence from align-test</p>
+              <div class="flex gap-2 mb-1"><span class="text-xs text-green-400">schema: match ✅</span></div>
+              <p class="text-xs text-amber-400">+articles_metrics, +metrics_cache</p>
+              <p class="text-xs text-red-400">−deprecated_stats</p>
+              <p class="text-xs text-slate-500 mt-1">rows: articles +340, metrics_cache +120, users -2</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Journal -->
+        <div class="glass p-5">
+          <h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4">Recent Events</h2>
+          <div class="space-y-2 text-xs">
+            <div class="flex gap-3"><span class="text-slate-500 w-14">11:23</span><span class="text-slate-400 w-20">clone started</span><span class="text-slate-300">align-test__add-i18n-support</span></div>
+            <div class="flex gap-3"><span class="text-slate-500 w-14">11:18</span><span class="text-slate-400 w-20">branch ready</span><span class="text-slate-300">align-test__experiment-new-search</span></div>
+            <div class="flex gap-3"><span class="text-slate-500 w-14">10:45</span><span class="text-slate-400 w-20">branch ready</span><span class="text-slate-300">align-test__fix-null-pointer</span></div>
+            <div class="flex gap-3"><span class="text-slate-500 w-14">09:12</span><span class="text-slate-400 w-20">cleanup expired</span><span class="text-slate-300">align-test__fix-login-redirect</span></div>
+            <div class="flex gap-3"><span class="text-slate-500 w-14">09:12</span><span class="text-slate-400 w-20">cleanup expired</span><span class="text-slate-300">align-test__add-dark-mode</span></div>
+            <div class="flex gap-3"><span class="text-slate-500 w-14">08:30</span><span class="text-slate-400 w-20">branch ready</span><span class="text-slate-300">align-test__feature-article-metrics</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
