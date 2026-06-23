@@ -1,34 +1,42 @@
 stages:
-  - build
   - test
   - release
 
 variables:
   PROJECT_NAME: "db-branch-proxy"
 
-build:
-  stage: build
-  image: golang:1.24-alpine
-  script:
-    - go build -o db-branch-proxy .
-    - echo "Build successful"
-  artifacts:
-    paths:
-      - db-branch-proxy
-
+# --- Test stage: Go vet + test suite ---
 test:
   stage: test
   image: golang:1.24-alpine
+  cache:
+    paths:
+      - .go-cache
+  before_script:
+    - mkdir -p .go-cache
+    - export GOMODCACHE="$CI_PROJECT_DIR/.go-cache/mod"
+    - export GOCACHE="$CI_PROJECT_DIR/.go-cache/build"
   script:
     - go vet ./...
-    - go test ./... -v -count=1
-  needs: []
+    - go test ./... -v -count=1 -coverprofile=coverage.out
+  artifacts:
+    paths:
+      - coverage.out
+    expire_in: 7d
 
+# --- Release stage: Docker build + push ---
 docker-build:
   stage: release
   image: docker:27
   services:
-    - docker:27-dind
+    - name: docker:27-dind
+      command: ["--tls=false"]
+  variables:
+    DOCKER_HOST: "tcp://docker:2375"
+    DOCKER_TLS_CERTDIR: ""
+  before_script:
+    - until docker info >/dev/null 2>&1; do echo "Waiting for Docker daemon..."; sleep 2; done
+    - echo "Docker daemon ready"
   script:
     - docker build -t $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA .
     - docker tag $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA $CI_REGISTRY_IMAGE:latest
@@ -37,4 +45,4 @@ docker-build:
     - docker push $CI_REGISTRY_IMAGE:latest
   only:
     - main
-  needs: ["build", "test"]
+  needs: ["test"]
