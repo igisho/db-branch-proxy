@@ -18,6 +18,8 @@ func pageShell(js, docs string) []byte {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DB Branch Proxy</title>
 <link rel="stylesheet" href="https://unpkg.com/lucide-static@latest/font/lucide.css">
+<script src="https://cdn.tailwindcss.com"></script>
+<script>tailwind.config={corePlugins:{preflight:true}}</script>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='28' font-size='28'>🔄</text></svg>">
 <style>
 :root{--bg:#050510;--fg:#e2e8f0;--muted:#64748b;--acc:#22d3ee;--acc2:#a78bfa;--glass:rgba(255,255,255,.03);--glass-b:rgba(255,255,255,.05);--glass-h:rgba(255,255,255,.08);--red:#ef4444;--green:#22c55e;--amber:#f59e0b}

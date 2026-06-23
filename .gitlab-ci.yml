@@ -68,6 +68,6 @@ deploy:
     - echo "Done. Proxy=:$PROXY_HOST_PORT  Dashboard=http://unraid:$MCP_HOST_PORT/ui/"
     - sleep 3
     - docker ps --filter "name=$PROJECT_NAME" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
-  when: manual
+  when: on_success
   only:
     - main
