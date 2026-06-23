@@ -1,0 +1,5 @@
+# Files excluded from GitHub mirror (local deploy only)
+.gitlab-ci.yml export-ignore
+docker-compose.yml export-ignore
+Dockerfile export-ignore
+.dockerignore export-ignore
