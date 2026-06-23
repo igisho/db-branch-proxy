@@ -30,50 +30,62 @@ function renderStats(st){
 // SVG git-tree renderer
 function renderTree(branches){
   var svg=document.getElementById('tree-svg');
-  if(!branches.length){svg.innerHTML='';return}
+  // Filter to ready + creating only, sort by age
+  var active=branches.filter(function(b){return b.state==='ready'||b.state==='creating'});
+  if(!active.length){svg.innerHTML='<text x="6" y="24" fill="var(--muted)" font-size="13">No active branches</text>';return}
 
-  var m={};branches.forEach(function(b){(m[b.base_db]=m[b.base_db]||[]).push(b)});
+  // Group by base_db
+  var m={};active.forEach(function(b){(m[b.base_db]=m[b.base_db]||[]).push(b)});
   var bases=Object.keys(m);
-  var total=branches.length;
-  var w=800,h=Math.max(200,total*32+40);
+  var w=800,h=Math.max(200,active.length*34+40);
   svg.setAttribute('viewBox','0 0 '+w+' '+h);
 
   var out='';
-  // Draw source node
-  out+='<text x="12" y="24" class="tree-label" font-weight="600" fill="var(--fg)" font-size="13">'+bases.join(', ')+'</text>';
+  out+='<text x="12" y="24" font-weight="600" fill="var(--fg)" font-size="13">'+bases.join(', ')+'</text>';
   out+='<circle cx="6" cy="20" r="5" fill="var(--acc)" opacity="0.8"/>';
 
-  var y=56;var branchY={};
+  var y=54;
   bases.forEach(function(base){
     m[base].forEach(function(b,i){
       var path='M 6 '+(y-20)+' C 40 '+(y-12)+' 70 '+(y-8)+' 100 '+y;
-      var cls=b.name===selected?'tree-label active':'tree-label';
+      var labelCls=b.name===selected?'tree-label active':'tree-label';
       var dotR=b.name===selected?5:4;
-      var dotFill=b.state==='ready'?'var(--green)':b.state==='creating'?'var(--amber)':'var(--muted)';
+      var dotFill=b.state==='ready'?'var(--green)':'var(--amber)';
       var dotCls='tree-dot';
-      if(b.expires_at&&new Date(b.expires_at).getTime()-Date.now()<6e4)dotCls+=' expiring';
+
+      // Animate if expires soon
+      if(b.expires_at){
+        var left=new Date(b.expires_at).getTime()-Date.now();
+        if(left<6e4)dotCls+=' expiring';
+      }
 
       out+='<path d="'+path+'" class="tree-line"/>';
       out+='<circle cx="100" cy="'+y+'" r="'+dotR+'" fill="'+dotFill+'" class="'+dotCls+'" data-branch="'+b.name+'"/>';
-      out+='<text x="112" y="'+y+'" class="'+cls+'" font-size="12" dy=".35em" style="cursor:pointer" data-branch="'+b.name+'">'+b.branch_id+'</text>';
 
-      // TTL countdown badge
-      var ttl='';var ttlClsStr='';
+      // Branch label
+      var lbl=b.branch_id;
+      if(selected===b.name)lbl+=' ('+(b.table_count||0)+' tbl, '+s(b.size_bytes)+')';
+      out+='<text x="112" y="'+(y-2)+'" class="'+labelCls+'" font-size="13" style="cursor:pointer" data-branch="'+b.name+'">'+lbl+'</text>';
+
+      // TTL countdown below label
       if(b.expires_at){
-        var left=Math.max(0,new Date(b.expires_at).getTime()-Date.now());
-        if(left<6e4){ttl='<tspan fill="var(--red)" font-size="10"> '+Math.round(left/1000)+'s</tspan>'}
-        else if(left<6e5){ttl='<tspan fill="var(--amber)" font-size="10"> '+Math.round(left/6e4)+'m</tspan>'}
+        var left=new Date(b.expires_at).getTime()-Date.now();
+        var ttlTxt='';
+        if(left<6e4)ttlTxt=Math.round(left/1000)+'s';
+        else if(left<6e5)ttlTxt=Math.round(left/6e4)+'m';
+        else if(left<36e5)ttlTxt=Math.round(left/36e5)+'m';
+        else ttlTxt=Math.round(left/36e5)+'h';
+        var ttlColor=left<6e4?'var(--red)':left<3e5?'var(--amber)':'var(--muted)';
+        out+='<text x="112" y="'+(y+14)+'" font-size="10" fill="'+ttlColor+'">Expires in '+ttlTxt+'</text>';
       }
-      out+='<text x="106" y="'+y+'" font-size="10" dy="1.8em" fill="var(--muted)">'+b.branch_id+'</text>';
-      out+=ttl?'<text x="106" y="'+y+'" font-size="10" dy="3.2em" fill="var(--red)">⏳ '+ttl+'</text>':'';
-      branchY[b.name]=y;
-      y+=28;
+
+      y+=34;
     });
   });
 
   svg.innerHTML=out;
 
-  // Click handlers via delegation
+  // Click delegation
   svg.onclick=function(e){
     var t=e.target;var name=t.getAttribute('data-branch');
     if(name)sel(name);
