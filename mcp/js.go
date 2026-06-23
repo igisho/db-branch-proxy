@@ -8,7 +8,6 @@ function s(b){return b?(b/1048576).toFixed(1)+' MB':'0 MB'}
 function u(s){var p=s.split('h');return p.length>1?p[0]+'h '+p[1].split('m')[0]+'m':s}
 function tf(t){return new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}
 function ago(t){var ms=Date.now()-new Date(t).getTime();return ms<1000?'now':ms<6e4?Math.round(ms/1000)+'s':ms<36e5?Math.round(ms/6e4)+'m':Math.round(ms/36e5)+'h ago'}
-
 function icons(){try{lucide.createIcons()}catch(e){}}
 
 function setText(id,val){var e=document.getElementById(id);if(e&&e.textContent!==val){e.textContent=val;e.classList.add('updating');setTimeout(function(){e.classList.remove('updating')},400)}}
@@ -24,65 +23,57 @@ function renderStats(st){
   var el=document.getElementById('stats-row');if(el&&el.innerHTML!==html)el.innerHTML=html;
 }
 
+// GitgraphJS-based tree
 function renderTree(branches){
-  var svg=document.getElementById('tree-svg');if(!svg)return;
+  var container=document.getElementById('gitgraph');if(!container)return;
   var active=branches.filter(function(b){return b.state==='ready'||b.state==='creating'});
-  if(!active.length){svg.innerHTML='<text x="20" y="28" fill="var(--muted)" font-size="14" font-weight="600" font-family="system-ui">No active branches</text>';svg.style.height='60px';return}
+  container.innerHTML='';
+  if(!active.length){container.innerHTML='<p class="text-xs text-slate-600 py-4">No active branches</p>';return}
 
-  var m={};active.forEach(function(b){(m[b.base_db]=m[b.base_db]||[]).push(b)});
-  var bases=Object.keys(m);
-  var rowH=52,total=active.length;
-  var h=Math.max(120,total*rowH+60);
-  svg.setAttribute('viewBox','0 0 960 '+h);
-  svg.style.width='100%';svg.style.height=h+'px';
+  var groups={};active.forEach(function(b){(groups[b.base_db]=groups[b.base_db]||[]).push(b)});
 
-  var html='<defs><filter id="glow"><feGaussianBlur stdDeviation="1.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>';
+  var tpl=GitgraphJS.templateExtend(GitgraphJS.TemplateName.Metro,{
+    colors:['#22d3ee','#a78bfa','#f59e0b','#22c55e','#ef4444','#818cf8'],
+    branch:{lineWidth:3,label:{font:'bold 13px system-ui',borderRadius:6}},
+    commit:{message:{displayAuthor:false,displayHash:false,font:'13px system-ui',color:'#e2e8f0'},dot:{size:8},spacing:44},
+    tag:{font:'bold 10px system-ui'}
+  });
 
-  var cy=32;
-  bases.forEach(function(base){
-    html+='<circle cx="20" cy="'+(cy-6)+'" r="5" fill="var(--acc)" opacity="0.8"/>';
-    html+='<text x="34" y="'+(cy-2)+'" font-weight="700" font-size="15" fill="var(--fg)" font-family="system-ui">'+base+'</text>';
-    cy+=14;
+  var gg=GitgraphJS.createGitgraph(container,tpl);
 
-    m[base].forEach(function(b){
-      var isSel=b.name===selected,bx=36;
-      var color=b.state==='ready'?'#22c55e':'#f59e0b',r=isSel?7:5;
+  Object.keys(groups).forEach(function(base){
+    var children=groups[base];
+    var master=gg.branch({name:base,style:{color:'#22d3ee',label:{bgColor:'#0e2a38'}}});
+    master.commit({subject:base+' source',style:{message:{color:'#64748b'},dot:{color:'#22d3ee',size:6}}});
 
-      html+='<line x1="'+bx+'" y1="'+(cy-10)+'" x2="'+bx+'" y2="'+cy+'" stroke="rgba(255,255,255,.08)" stroke-width="2"/>';
-      html+='<line x1="32" y1="'+cy+'" x2="'+(bx-r)+'" y2="'+cy+'" stroke="rgba(255,255,255,.08)" stroke-width="2"/>';
-      html+='<circle cx="'+bx+'" cy="'+cy+'" r="'+r+'" fill="'+color+'"'+(isSel?' filter="url(#glow)"':'')+' class="tree-dot" style="cursor:pointer" data-branch="'+b.name+'"/>';
-
-      var nmX=bx+16,nmY=cy-6;
-      html+='<text x="'+nmX+'" y="'+nmY+'" font-weight="600" font-size="14" fill="'+(isSel?'var(--acc)':'var(--fg)')+'" font-family="system-ui" style="cursor:pointer" data-branch="'+b.name+'">'+b.branch_id+'</text>';
-
-      var bgX=bx+16,bgY=cy+6;
-      var badgeBg=b.state==='ready'?'#1a2e1a':'#2e2414',badgeColor=b.state==='ready'?'#4ade80':'#fbbf24';
-      html+='<rect x="'+bgX+'" y="'+bgY+'" width="54" height="20" rx="4" fill="'+badgeBg+'" opacity="0.7"/>';
-      html+='<text x="'+(bgX+27)+'" y="'+(bgY+14)+'" font-size="11" fill="'+badgeColor+'" font-weight="600" font-family="system-ui" text-anchor="middle">'+b.state+'</text>';
-
+    children.sort(function(a,b){return new Date(a.created_at)-new Date(b.created_at)});
+    children.forEach(function(b){
+      var isSel=b.name===selected;
+      var color=isSel?'#a78bfa':b.state==='ready'?'#22c55e':'#f59e0b';
+      var branch=gg.branch({name:b.branch_id,from:master,style:{color:color,label:{bgColor:isSel?'#1a1a2e':'#0a1a0a'}}});
+      branch.commit({subject:b.state+' \u2014 '+b.table_count+' tbl \u00b7 '+s(b.size_bytes),style:{message:{color:color,font:'bold 13px system-ui'},dot:{color:color,size:isSel?10:7}}});
       if(b.expires_at){
         var secs=Math.max(0,Math.round((new Date(b.expires_at).getTime()-Date.now())/1000));
         var tt=secs<60?secs+'s':secs<3600?Math.round(secs/60)+'m':Math.round(secs/3600)+'h';
-        html+='<text x="'+(bgX+62)+'" y="'+(bgY+14)+'" font-size="11" fill="'+(secs<60?'#ef4444':secs<300?'#f59e0b':'#94a3b8')+'" font-weight="500" font-family="system-ui">\u23f3 '+tt+'</text>';
+        branch.commit({subject:'\u23f3 '+tt,style:{message:{color:secs<60?'#ef4444':secs<300?'#f59e0b':'#64748b',font:'12px system-ui'},dot:{size:4,color:secs<60?'#ef4444':secs<300?'#f59e0b':'#64748b'}}});
       }
-
-      if(isSel) html+='<text x="'+(bx+16)+'" y="'+(cy+30)+'" font-size="12" fill="var(--muted)" font-weight="500" font-family="system-ui">'+((b.table_count||0)+' tables \u00b7 '+s(b.size_bytes)+' \u00b7 '+ago(b.last_access))+'</text>';
-
-      cy+=rowH;
     });
-    cy+=4;
   });
 
-  svg.innerHTML=html;
-  svg.onclick=function(e){
-    var t=e.target,name=t.getAttribute('data-branch');
-    if(name)sel(name);
-  };
+  // Click on branch label text
+  setTimeout(function(){
+    var svg=container.querySelector('svg');if(!svg)return;
+    svg.querySelectorAll('text').forEach(function(t){
+      active.forEach(function(b){
+        if(t.textContent.trim()===b.branch_id){t.style.cursor='pointer';t.onclick=function(e){e.stopPropagation();sel(b.name)}}
+      });
+    });
+  },200);
 }
 
 function renderDetail(br,divergence){
   var el=document.getElementById('detail-panel');if(!el)return;
-  if(!br){el.innerHTML='<p class="text-xs text-slate-600">Select a branch to view details</p>';return}
+  if(!br){el.innerHTML='<p class="text-xs text-slate-600">Click a branch label to see details</p>';return}
   var sc={ready:'badge-ready',creating:'badge-creating',error:'badge-error',dropped:'badge-dropped'};
   var h='<div class="fade"><div class="flex items-start justify-between mb-3"><div><h3 class="text-sm font-semibold">'+br.branch_id+'</h3><p class="text-[11px] text-slate-500 mt-0.5"><span class="inline-code">'+br.name+'</span></p></div><span class="badge '+(sc[br.state]||'badge-dropped')+'">'+br.state+'</span></div>';
   h+='<div class="grid grid-cols-3 gap-2"><div class="text-center text-xs"><div class="text-lg font-bold" style="color:var(--acc)">'+(br.table_count||0)+'</div><div class="text-[10px] text-slate-500">tables</div></div><div class="text-center text-xs"><div class="text-lg font-bold" style="color:var(--green)">'+s(br.size_bytes)+'</div><div class="text-[10px] text-slate-500">size</div></div><div class="text-center text-xs"><div class="text-lg font-bold" style="color:var(--amber)">'+ago(br.last_access)+'</div><div class="text-[10px] text-slate-500">last access</div></div></div>';
@@ -99,9 +90,7 @@ function renderDetail(br,divergence){
     h+='</div>';
   }
   if(br.clone_error)h+='<div class="mt-2 text-xs text-red-400" style="background:rgba(239,68,68,.08);padding:6px;border-radius:6px">'+br.clone_error+'</div>';
-  h+='</div>';
-  el.innerHTML=h;
-  icons();
+  h+='</div>';el.innerHTML=h;icons();
 }
 
 function renderActivity(j){
@@ -118,9 +107,8 @@ async function loadDashboard(){
     data.branches=b;data.stats=st;data.journal=j;
     renderTree(b);
     renderActivity(j);
-    if(selected){
-      var br=b.find(function(x){return x.name===selected});if(br){var div=null;try{div=await f(A+'/branches/'+encodeURIComponent(selected)+'/divergence')}catch(e){}renderDetail(br,div);}
-    }else if(b.length>0)sel(b[0].name);
+    if(selected){var br=b.find(function(x){return x.name===selected});if(br){var div=null;try{div=await f(A+'/branches/'+encodeURIComponent(selected)+'/divergence')}catch(e){}renderDetail(br,div)}}
+    else if(b.length>0)sel(b[0].name);
   }catch(e){console.warn('load failed',e)}
 }
 
@@ -128,7 +116,7 @@ async function sel(name){
   selected=name;
   var br=data.branches.find(function(x){return x.name===name});if(!br)return;
   var div=null;try{div=await f(A+'/branches/'+encodeURIComponent(name)+'/divergence')}catch(e){}
-  renderDetail(br,div);renderTree(data.branches);
+  renderDetail(br,div);
 }
 
 function patch(){loadDashboard()}
@@ -136,8 +124,7 @@ function patch(){loadDashboard()}
 function setupNav(){
   var nav=document.createElement('nav');nav.id='tabs-row';nav.className='flex gap-1 mb-4';
   nav.innerHTML='<span onclick="showDashboard()" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg cursor-pointer" style="color:var(--acc);font-weight:500"><i class="lucide" data-lucide="columns-2" style="width:13px;height:13px"></i> Dashboard</span><span onclick="showDocs()" class="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg cursor-pointer text-slate-500"><i class="lucide" data-lucide="book-open" style="width:13px;height:13px"></i> Docs</span>';
-  var h=document.querySelector('header');if(h)h.after(nav);
-  icons();
+  var h=document.querySelector('header');if(h)h.after(nav);icons();
 }
 
 function showDashboard(){

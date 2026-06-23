@@ -18,6 +18,7 @@ func pageShell(js, docs string) []byte {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DB Branch Proxy</title>
 <link rel="stylesheet" href="https://unpkg.com/lucide-static@latest/font/lucide.css">
+<script src="https://cdn.jsdelivr.net/npm/@gitgraph/js@1"></script>
 <script src="https://cdn.tailwindcss.com"></script>
 <script>tailwind.config={corePlugins:{preflight:true}}</script>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='28' font-size='28'>🔄</text></svg>">
@@ -82,7 +83,7 @@ td{padding:8px 12px;border-bottom:1px solid rgba(255,255,255,.04)}
 <div class="grid grid-cols-1 lg:grid-cols-5 gap-4">
   <div class="lg:col-span-3 glass p-4">
     <div class="flex items-center gap-2 mb-3"><i class="lucide" data-lucide="git-graph" style="color:var(--acc)"></i><span class="text-xs font-semibold text-slate-400 uppercase tracking-wider">Branch Tree</span></div>
-    <svg id="tree-svg" width="100%" viewBox="0 0 800 300" style="max-height:320px"></svg>
+    <div id="gitgraph" style="overflow-x:auto;min-height:120px"></div>
   </div>
   <div class="lg:col-span-2 space-y-4">
     <div id="detail-panel" class="glass p-4" style="min-height:160px">
