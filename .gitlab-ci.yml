@@ -1,14 +1,17 @@
+image: golang:1.24-alpine
+
 stages:
   - test
-  - release
+  - deploy
 
 variables:
   PROJECT_NAME: "db-branch-proxy"
+  PROXY_PORT: "5009"
+  MCP_PORT: "9080"
 
 # --- Test stage ---
 test:
   stage: test
-  image: golang:1.24-alpine
   before_script:
     - export GOMODCACHE="$CI_PROJECT_DIR/.cache/mod"
     - export GOCACHE="$CI_PROJECT_DIR/.cache/build"
@@ -21,26 +24,47 @@ test:
       - coverage.out
     expire_in: 7d
 
-# --- Release: Docker build + push (kaniko, no dind needed) ---
-docker-build:
-  stage: release
-  image:
-    name: gcr.io/kaniko-project/executor:v1.23.2-debug
-    entrypoint: [""]
+# --- Deploy stage ---
+deploy:
+  stage: deploy
+  environment:
+    name: production
+    url: "https://unraid.local"
   variables:
-    KANIKO_CACHE: "true"
+    DOCKER_HOST: "unix:///var/run/docker.sock"
+  before_script:
+    - echo "Installing Docker CLI..."
+    - apk add --no-cache docker-cli
   script:
-    - mkdir -p /kaniko/.docker
-    - echo "{\"auths\":{\"$CI_REGISTRY\":{\"username\":\"$CI_REGISTRY_USER\",\"password\":\"$CI_REGISTRY_PASSWORD\"}}}" > /kaniko/.docker/config.json
+    - echo "Building DB Branch Proxy image..."
+    - docker build -t $PROJECT_NAME:$CI_COMMIT_SHORT_SHA .
+    - docker tag $PROJECT_NAME:$CI_COMMIT_SHORT_SHA $PROJECT_NAME:latest
+    - echo "Stopping old container if running..."
+    - docker stop $PROJECT_NAME || true
+    - docker rm $PROJECT_NAME || true
+    - echo "Starting container on port $PROXY_PORT..."
     - >-
-      /kaniko/executor
-      --context "$CI_PROJECT_DIR"
-      --dockerfile "$CI_PROJECT_DIR/Dockerfile"
-      --destination "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA"
-      --destination "$CI_REGISTRY_IMAGE:latest"
-      --cache=true
-      --cache-copy-layers=true
-      --single-snapshot
+      docker run -d
+      --name $PROJECT_NAME
+      --log-driver=json-file
+      -e TZ="Europe/Bratislava"
+      -e DB_BRANCH_PROXY_PORT=3308
+      -e DB_BRANCH_MCP_PORT=9080
+      -e DB_BRANCH_DB_HOST=$DB_HOST
+      -e DB_BRANCH_DB_PORT=$DB_PORT
+      -e DB_BRANCH_DB_USER=$DB_USER
+      -e DB_BRANCH_DB_PASSWORD=$DB_PASSWORD
+      -e DB_BRANCH_TTL="30m"
+      -e DB_BRANCH_LOG_LEVEL="info"
+      -e HOST_OS="Unraid"
+      -e HOST_CONTAINERNAME=$PROJECT_NAME
+      -l net.unraid.docker.managed=dockerman
+      -p $PROXY_PORT:3308/tcp
+      -p $MCP_PORT:9080/tcp
+      $PROJECT_NAME:latest
+    - echo "Container started — proxy on port $PROXY_PORT, MCP on port $MCP_PORT"
+    - sleep 3
+    - docker ps --filter "name=$PROJECT_NAME" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+  when: manual
   only:
     - main
-  needs: ["test"]
