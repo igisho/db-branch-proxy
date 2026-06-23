@@ -58,6 +58,13 @@ func (m *mockBackend) InsertBranch(_ context.Context, row backend.BranchRow) err
 	m.branches[row.Name] = row
 	return nil
 }
+func (m *mockBackend) AtomicInsertBranch(_ context.Context, row backend.BranchRow) (bool, error) {
+	if _, ok := m.branches[row.Name]; ok { return false, nil }
+	row.LastAccess = time.Now()
+	row.CreatedAt = time.Now()
+	m.branches[row.Name] = row
+	return true, nil
+}
 func (m *mockBackend) UpdateBranchState(_ context.Context, name, state, errMsg string) error {
 	if br, ok := m.branches[name]; ok {
 		br.State = state

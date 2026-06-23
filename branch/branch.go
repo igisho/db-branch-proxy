@@ -128,15 +128,16 @@ func (m *Manager) waitForCreation(ctx context.Context, fullName string) (*Info, 
 }
 
 func (m *Manager) clone(ctx context.Context, base, branchID, fullName string) (*Info, error) {
-	// Insert pending record.
-	if err := m.backend.InsertBranch(ctx, backend.BranchRow{
+	// Atomic insert: only one goroutine wins the race to create this branch.
+	inserted, err := m.backend.AtomicInsertBranch(ctx, backend.BranchRow{
 		Name: fullName, BaseDB: base, BranchID: branchID, State: string(StateCreating),
-	}); err != nil {
-		// Duplicate entry = race, another goroutine created it.
-		if strings.Contains(err.Error(), "Duplicate") {
-			return m.waitForCreation(ctx, fullName)
-		}
+	})
+	if err != nil {
 		return nil, err
+	}
+	if !inserted {
+		// Race lost — another goroutine created this branch first.
+		return m.waitForCreation(ctx, fullName)
 	}
 
 	m.backend.LogEvent(ctx, fullName, "clone_start", "")

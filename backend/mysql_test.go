@@ -186,6 +186,29 @@ func TestInsertBranch(t *testing.T) {
 	}
 }
 
+func TestAtomicInsertBranch(t *testing.T) {
+	t.Run("inserts new branch", func(t *testing.T) {
+		mb, mock := newTestBackend(t)
+		mock.ExpectExec("INSERT IGNORE INTO `__db_branch_proxy`.`branches`").
+			WithArgs("a__b", "a", "b", "creating").WillReturnResult(sqlmock.NewResult(1, 1))
+		inserted, err := mb.AtomicInsertBranch(context.Background(), BranchRow{
+			Name: "a__b", BaseDB: "a", BranchID: "b", State: "creating",
+		})
+		if err != nil { t.Fatal(err) }
+		if !inserted { t.Fatal("expected inserted=true") }
+	})
+	t.Run("ignores duplicate", func(t *testing.T) {
+		mb, mock := newTestBackend(t)
+		mock.ExpectExec("INSERT IGNORE INTO `__db_branch_proxy`.`branches`").
+			WithArgs("a__b", "a", "b", "creating").WillReturnResult(sqlmock.NewResult(0, 0))
+		inserted, err := mb.AtomicInsertBranch(context.Background(), BranchRow{
+			Name: "a__b", BaseDB: "a", BranchID: "b", State: "creating",
+		})
+		if err != nil { t.Fatal(err) }
+		if inserted { t.Fatal("expected inserted=false for duplicate") }
+	})
+}
+
 func TestUpdateBranchState(t *testing.T) {
 	mb, mock := newTestBackend(t)
 	mock.ExpectExec("UPDATE `__db_branch_proxy`.`branches` SET state=\\?, clone_error=NULL WHERE name=\\?").

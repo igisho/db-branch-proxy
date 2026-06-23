@@ -40,6 +40,9 @@ func (s *stubBackend) CloneDatabase(_ context.Context, src, tgt string) error {
 func (s *stubBackend) InsertBranch(_ context.Context, row backend.BranchRow) error {
 	s.branches = append(s.branches, row); return nil
 }
+func (s *stubBackend) AtomicInsertBranch(_ context.Context, row backend.BranchRow) (bool, error) {
+	s.branches = append(s.branches, row); return true, nil
+}
 func (s *stubBackend) UpdateBranchState(_ context.Context, name, state, errMsg string) error {
 	for i, br := range s.branches {
 		if br.Name == name { s.branches[i].State = state; s.branches[i].CloneError = errMsg }

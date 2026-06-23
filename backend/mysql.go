@@ -162,6 +162,17 @@ func (m *MySQLBackend) InsertBranch(ctx context.Context, row BranchRow) error {
 	return err
 }
 
+// AtomicInsertBranch uses INSERT IGNORE to handle concurrent branch creation.
+// Returns true if a new row was inserted, false if a row with this name already existed.
+func (m *MySQLBackend) AtomicInsertBranch(ctx context.Context, row BranchRow) (bool, error) {
+	res, err := m.db.ExecContext(ctx,
+		"INSERT IGNORE INTO `__db_branch_proxy`.`branches` (name,base_db,branch_id,state) VALUES (?,?,?,?)",
+		row.Name, row.BaseDB, row.BranchID, row.State)
+	if err != nil { return false, err }
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 func (m *MySQLBackend) UpdateBranchState(ctx context.Context, name, state, errMsg string) error {
 	if errMsg != "" {
 		_, err := m.db.ExecContext(ctx,

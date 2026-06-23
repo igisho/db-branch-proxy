@@ -72,6 +72,7 @@ type Backend interface {
 
 	// Branch persistence (__db_branch_proxy.branches)
 	InsertBranch(ctx context.Context, row BranchRow) error
+	AtomicInsertBranch(ctx context.Context, row BranchRow) (inserted bool, err error)
 	UpdateBranchState(ctx context.Context, name, state, errMsg string) error
 	TouchBranch(ctx context.Context, name string) error
 	MarkDropped(ctx context.Context, name string) error
