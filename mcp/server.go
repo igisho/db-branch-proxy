@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"gitlab.showcheeks.sk/lobster.link/db-branch-proxy/backend"
 	"gitlab.showcheeks.sk/lobster.link/db-branch-proxy/branch"
 	"gitlab.showcheeks.sk/lobster.link/db-branch-proxy/config"
 	"github.com/sirupsen/logrus"
@@ -33,9 +34,17 @@ func Start(cfg config.Config, bm *branch.Manager) error {
 	mux.HandleFunc("/api/journal", s.apiJournal)
 	mux.HandleFunc("/api/stats", s.apiStats)
 
-	// Dashboard UI.
-	mux.HandleFunc("/ui/", serveUI)
+mux.HandleFunc("/ui/", serveUI)
 	mux.HandleFunc("/ui", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/ui/", http.StatusMovedPermanently)
+	})
+
+	// Root redirect (safe: registered before other patterns).
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
 		http.Redirect(w, r, "/ui/", http.StatusMovedPermanently)
 	})
 
@@ -147,6 +156,7 @@ func (s *Server) apiBranches(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	list, err := s.branches.List(r.Context(), state)
 	if err != nil { writeJSON(w, 500, map[string]string{"error": err.Error()}); return }
+	if list == nil { list = []backend.BranchRow{} }
 	writeJSON(w, 200, list)
 }
 
@@ -177,18 +187,12 @@ func (s *Server) apiDivergence(w http.ResponseWriter, r *http.Request, name stri
 func (s *Server) apiJournal(w http.ResponseWriter, r *http.Request) {
 	limit := 50
 	if l := r.URL.Query().Get("limit"); l != "" { fmt.Sscanf(l, "%d", &limit) }
-	// Journal access is via the branch manager — for now, list events from branches.
-	// The journal is available through the backend interface; the server accesses it
-	// through a lightweight helper.
-	s.journalRespond(w, r, limit)
-}
-
-func (s *Server) journalRespond(w http.ResponseWriter, r *http.Request, limit int) {
 	events, err := s.branches.Journal(r.Context(), limit)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
+	if events == nil { events = []backend.JournalEvent{} }
 	writeJSON(w, 200, events)
 }
 
