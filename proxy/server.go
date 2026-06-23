@@ -243,29 +243,30 @@ func (s *Server) adminAuth(ms *chanConn, plugin string, salt []byte) bool {
 
 	// Auth switch (0xfe)?
 	if len(resp) >= 5 && resp[4] == 0xfe {
-		// Parse: 0xfe + plugin\0 + data
-		pl := resp[4:] // skip header
+		// Parse auth switch: 0xfe + plugin\0 + auth_data
+		pl := resp[4:]
 		if len(pl) < 2 {
 			return false
 		}
-		// pl[0] = 0xfe
 		end := 1
 		for end < len(pl) && pl[end] != 0 {
 			end++
 		}
-		// switchPlugin := string(pl[1:end])
 		authData := pl[end+1:]
-		// Full auth: send plain password XOR'd with authData
-		plain := make([]byte, len(s.cfg.DBPassword)+1)
-		copy(plain, s.cfg.DBPassword)
-		// XOR with authData
+
+		// Full auth: send plain password XOR authData (raw bytes, not a handshake packet).
+		// Password is NUL-terminated before XOR.
+		plain := append([]byte(s.cfg.DBPassword), 0)
+		xored := make([]byte, len(plain))
 		for i := range plain {
 			if i < len(authData) {
-				plain[i] ^= authData[i]
+				xored[i] = plain[i] ^ authData[i]
+			} else {
+				xored[i] = plain[i]
 			}
 		}
-		// special marker for "full auth" = append NUL
-		response := buildAuthPkt("", plain, "", "", int(resp[3])+1)
+		seq := int(resp[3]) + 1
+		response := buildPkt(xored, seq)
 		ms.write(response)
 
 		resp = ms.read()
@@ -304,21 +305,22 @@ func (s *Server) tryNative(ms *chanConn, salt []byte) bool {
 	}
 	// Auth switch? Unusual for native_password but handle it.
 	if resp[4] == 0xfe {
-		// Same as caching_sha2_password auth switch
 		pl := resp[4:]
 		end := 1
 		for end < len(pl) && pl[end] != 0 {
 			end++
 		}
 		authData := pl[end+1:]
-		plain := make([]byte, len(s.cfg.DBPassword)+1)
-		copy(plain, s.cfg.DBPassword)
+		plain := append([]byte(s.cfg.DBPassword), 0)
+		xored := make([]byte, len(plain))
 		for i := range plain {
 			if i < len(authData) {
-				plain[i] ^= authData[i]
+				xored[i] = plain[i] ^ authData[i]
+			} else {
+				xored[i] = plain[i]
 			}
 		}
-		response := buildAuthPkt("", plain, "", "", int(resp[3])+1)
+		response := buildPkt(xored, int(resp[3])+1)
 		ms.write(response)
 		resp = ms.read()
 		if resp == nil || len(resp) < 5 {
