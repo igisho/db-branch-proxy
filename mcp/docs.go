@@ -21,7 +21,7 @@ const docsHTML = `<div class="glass p-6 mb-6 fade-in">
     <p class="text-sm text-slate-300">Your app works on the branch — zero risk to the source</p>
   </div>
 </div>
-<p class="text-xs text-slate-600 mt-4">Branches auto-expire after the configured TTL (default 30 min), or you can drop them manually.</p>
+  <p class="text-xs text-slate-600 mt-4">Branches auto-expire after the configured TTL (default 30 min), or you can drop them manually. Dropped history can be purged from the Activity panel.</p>
 </div>
 
 <div class="glass p-6 mb-6">
@@ -93,6 +93,7 @@ myapp__fix-bug-1234
 analytics__experiment-a</div>
 
 <p class="mt-2 text-sm text-slate-400">The proxy creates a new database named exactly as the full connection string database name, cloned from the source.</p>
+<p class="mt-2 text-sm text-slate-400">If your MySQL users use <span class="inline-code">caching_sha2_password</span> (common on MySQL 8/9), connect with TLS enabled.</p>
 </div>
 
 <div class="glass p-6 mb-6">
@@ -146,6 +147,7 @@ GET  /api/branches/:name
 GET  /api/branches/:name/divergence
 
 <span class="c"># Monitoring</span>
+POST /api/branches/purge-dropped
 GET  /api/journal?limit=50
 GET  /api/stats
 GET  /health</div>
@@ -210,6 +212,9 @@ hibernate.connection.url=jdbc:mysql://<span class="v">proxy</span>:5009/<span cl
 
 <span class="c"># Go (database/sql)</span>
 db, _ := sql.Open(<span class="s">"mysql"</span>, <span class="s">"user:pass@tcp(proxy:5009)/mydb__feature-x"</span>)
+
+<span class="c"># mysql CLI with TLS</span>
+mysql --ssl-mode=REQUIRED -h <span class="v">proxy</span> -P 5009 -u <span class="v">user</span> -p <span class="v">mydb</span>__<span class="v">feature-x</span>
 
 <span class="c"># Python (SQLAlchemy)</span>
 DATABASE_URL=mysql://user:pass@<span class="v">proxy</span>:5009/<span class="v">mydb</span>__<span class="v">feature-x</span>

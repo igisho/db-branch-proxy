@@ -31,6 +31,7 @@ The `__` suffix triggers an automatic, isolated database clone. No API calls. No
 ## Key Features
 
 - 🧪 **Zero-config branching** — `database__branch` convention, transparent to your code
+- 🔐 **TLS-aware MySQL auth** — works with MySQL 8/9 `caching_sha2_password` clients
 - 🛡️ **4-layer safety** — system DBs rejected, SourceGuard allowlist, non-branch protection, deployment defaults
 - ⏱️ **Auto-cleanup TTL** — branches expire after 30 min (configurable)
 - 🔁 **Crash recovery** — state persisted in MySQL, survives proxy restart
@@ -90,6 +91,8 @@ The built-in dashboard runs at `http://proxy:9081/ui/` — dark glassmorphism UI
 
 Demo-only screenshots are in [`docs/`](docs/).
 
+The Activity panel also includes a `Purge dropped` action to clear historical dropped-branch records from the dashboard.
+
 ## MCP Tools
 
 AI agents (Claude Code, Cursor, etc.) call the MCP endpoint at `http://proxy:9081/mcp`:
@@ -116,6 +119,7 @@ AI agents (Claude Code, Cursor, etc.) call the MCP endpoint at `http://proxy:908
 
 ```
 GET  /api/branches
+POST /api/branches/purge-dropped
 GET  /api/branches/:name
 GET  /api/branches/:name/divergence
 GET  /api/journal?limit=50
@@ -156,6 +160,8 @@ DB_BRANCH_SOURCE_GUARD=                           # ← empty = dangerous (all a
 
 DB Branch Proxy speaks **raw MySQL wire protocol** — any MySQL client works:
 
+If your MySQL users authenticate with `caching_sha2_password` (common on MySQL 8/9), connect to the proxy with TLS enabled.
+
 ```java
 // Jmix / Spring Boot
 jdbc:mysql://proxy:5009/mydb__feature-x
@@ -185,6 +191,11 @@ port: 5009
 ```elixir
 # Ecto
 url: "mysql://user:pass@proxy:5009/mydb__feature-x"
+```
+
+```bash
+# mysql CLI with TLS
+mysql --ssl-mode=REQUIRED -h proxy -P 5009 -u user -p mydb__feature-x
 ```
 
 ## Safety Architecture
@@ -217,7 +228,7 @@ db-branch-proxy/
 ├── main.go              Entry point
 ├── config/              Environment config
 ├── backend/             Database ops (MySQL impl + interface)
-│   ├── interface.go     Backend contract (14 methods)
+│   ├── interface.go     Backend contract
 │   └── mysql.go         MySQL via database/sql
 ├── branch/              Branch lifecycle & TTL cleanup
 │   └── branch.go        Parse, clone, drop, expire
@@ -244,6 +255,8 @@ go test ./...
 # Run locally
 DB_HOST=127.0.0.1 DB_USER=root DB_PASSWORD=pass go run .
 ```
+
+Before a GitHub release, replace the placeholder clone URL above with the real repository URL.
 
 ## Upcoming
 
