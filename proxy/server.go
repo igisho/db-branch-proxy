@@ -473,23 +473,20 @@ func parseGreeting(p *pkt) (plugin string, salt []byte) {
 	pos++
 	pos += 10 // reserved
 
-	// Read part 2 (up to 13 bytes, skip trailing NUL).
+	// Read part 2 (up to 13 bytes). Salt = max 20 non-NUL bytes.
+	// Always advance pos by full remaining count so we land on plugin name.
 	remaining := authLen - 8
 	if remaining > 13 {
 		remaining = 13
 	}
-	for i := 0; i < remaining && pos < len(pl) && len(salt) < 20; i++ {
-		if pl[pos] != 0 {
+	for i := 0; i < remaining && pos < len(pl); i++ {
+		if pl[pos] != 0 && len(salt) < 20 {
 			salt = append(salt, pl[pos])
 		}
 		pos++
 	}
 
-	// Auth plugin name.
-	for pos < len(pl) && pl[pos] != 0 {
-		pos++
-	}
-	pos++ // NUL
+	// Auth plugin name (null-terminated).
 	pluginStart := pos
 	for pos < len(pl) && pl[pos] != 0 {
 		pos++

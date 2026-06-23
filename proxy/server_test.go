@@ -109,9 +109,9 @@ func TestParseGreeting(t *testing.T) {
 	if plugin != "caching_sha2_password" {
 		t.Errorf("plugin: got %q", plugin)
 	}
-	// Should get 20 non-NUL bytes (NUL at pos 20 stripped)
-	if len(salt) < 19 || len(salt) > 20 {
-		t.Errorf("salt length: got %d, expected 19-20", len(salt))
+	// Should get 20 non-NUL bytes
+	if len(salt) != 20 {
+		t.Errorf("salt length: got %d, expected 20", len(salt))
 	}
 }
 
