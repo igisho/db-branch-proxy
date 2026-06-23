@@ -42,13 +42,12 @@ deploy:
     - echo "Stopping old container if running..."
     - docker stop $PROJECT_NAME || true
     - docker rm $PROJECT_NAME || true
-    - echo "Deploying — proxy :$PROXY_HOST_PORT, MCP+UI :$MCP_HOST_PORT (host network)"
+    - echo "Deploying — proxy :$PROXY_HOST_PORT, MCP+UI :$MCP_HOST_PORT"
     - >-
       docker run -d
       --name $PROJECT_NAME
       --restart unless-stopped
       --log-driver=json-file
-      --network host
       -e TZ="Europe/Bratislava"
       -e PROXY_PORT=5009
       -e MCP_PORT=9081
@@ -62,6 +61,8 @@ deploy:
       -e HOST_OS="Unraid"
       -e HOST_CONTAINERNAME=$PROJECT_NAME
       -l net.unraid.docker.managed=dockerman
+      -p $PROXY_HOST_PORT:5009/tcp
+      -p $MCP_HOST_PORT:9081/tcp
       $PROJECT_NAME:latest
     - sleep 1
     - echo "Done. Proxy=:$PROXY_HOST_PORT  Dashboard=http://unraid:$MCP_HOST_PORT/ui/"
