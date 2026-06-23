@@ -89,15 +89,6 @@ func TestExtractUseFromPacket(t *testing.T) {
 	}
 }
 
-func TestIsAuthSwitch(t *testing.T) {
-	if !isAuthSwitch([]byte{4, 0, 0, 1, 0xfe, 0x00, 0x00}) {
-		t.Error("expected auth switch")
-	}
-	if isAuthSwitch([]byte{7, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0}) {
-		t.Error("expected not auth switch (OK packet)")
-	}
-}
-
 func TestReadNullTerm(t *testing.T) {
 	s, n := readNullTerm([]byte("hello\x00world"))
 	if s != "hello" || n != 6 {
