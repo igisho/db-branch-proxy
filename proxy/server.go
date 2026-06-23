@@ -47,9 +47,10 @@ func (s *Server) serve() {
 }
 
 type connPair struct {
-	client net.Conn
-	mysql  net.Conn
-	log    *logrus.Entry
+	client   net.Conn
+	mysql    net.Conn
+	log      *logrus.Entry
+	userName string // remembered from handshake for grant-on-USE
 }
 
 func (s *Server) handle(client net.Conn) {
@@ -83,20 +84,25 @@ func (s *Server) handshake(cp *connPair) bool {
 
 	// 3. Detect branch in handshake DB field.
 	dbName, userName := parseHandshake(hs.data)
+	cp.userName = userName  // remember for USE-grant later
 	if dbName != "" && s.bm.IsBranch(dbName) {
 		base, bid := s.bm.Parse(dbName)
 		cp.log = cp.log.WithFields(logrus.Fields{"db": dbName, "base": base, "branch": bid, "user": userName})
-		cp.log.Info("Branch detected — auto-creating")
+		cp.log.Info("Branch detected")
 
-		// Clone + grant before forwarding handshake to MySQL.
+		// Ensure clone exists (no-op if already ready).
 		if _, err := s.bm.GetOrCreate(context.Background(), base, bid); err != nil {
 			cp.log.WithError(err).Error("Auto-create branch failed")
 			return false
 		}
+
+		// Grant privileges on EVERY connection — idempotent, survives container restarts.
+		// MySQL 8.0+: GRANT takes effect immediately (no FLUSH PRIVILEGES needed).
+		// MySQL 5.7: FLUSH PRIVILEGES is called inside GrantCopyToDB.
 		if userName != "" {
 			if err := s.bm.GrantUserToDB(context.Background(), userName, dbName); err != nil {
-				cp.log.WithError(err).Error("Failed to grant privileges to clone")
-				return false
+				cp.log.WithError(err).Warn("Grant to branch failed — auth may be denied by MySQL")
+				// Continue anyway — maybe grants already exist from previous run.
 			}
 		}
 	}

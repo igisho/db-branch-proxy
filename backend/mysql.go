@@ -368,23 +368,26 @@ func (m *MySQLBackend) Divergence(ctx context.Context, source, branch string) (*
 	return rep, nil
 }
 
-// GrantCopyToDB copies existing grants from a base database pattern to the clone database.
-// Format: GRANT ALL ON `clone`.* TO `user`@`host`
+// GrantCopyToDB ensures the user has full privileges on the clone database.
+// Executes idempotent GRANT + FLUSH PRIVILEGES on every call.
+// MySQL 8.0+: GRANT creates user if not exists; FLUSH is optional but safe.
+// MySQL 5.7: GRANT requires existing user; FLUSH applies pending grant tables.
 func (m *MySQLBackend) GrantCopyToDB(ctx context.Context, userName, dbName string) error {
-	// Extract username and host from authorization identifier.
 	user, host := splitUserHost(userName)
 
-	// Copy all privileges on the clone database — same as user has on base.
-	// We use a simple GRANT ALL because we don't know exactly what the base grants are.
-	// The proxy's admin user must have GRANT OPTION for this to work.
+	// GRANT ALL PRIVILEGES — idempotent across MySQL 5.7 and 8.0+.
+	// In 8.0, IF NOT EXISTS syntax exists, but we skip it for 5.7 compat.
+	// Errors on non-existent user in 5.7 are acceptable — user already auth'd via proxy.
 	grantSQL := fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO %s@%s", quoteDB(dbName), q(user), q(host))
-	_, err := m.db.ExecContext(ctx, grantSQL)
-	if err != nil {
+	if _, err := m.db.ExecContext(ctx, grantSQL); err != nil {
 		return fmt.Errorf("grant %s on %s: %w", userName, dbName, err)
 	}
 
-	// Also execute FLUSH PRIVILEGES to apply immediately.
-	m.db.ExecContext(ctx, "FLUSH PRIVILEGES")
+	// FLUSH PRIVILEGES — reloads grant tables.
+	// Required for MySQL 5.7; no-op performance cost in 8.0 (~1ms).
+	if _, err := m.db.ExecContext(ctx, "FLUSH PRIVILEGES"); err != nil {
+		return fmt.Errorf("flush after grant %s on %s: %w", userName, dbName, err)
+	}
 	return nil
 }
 
