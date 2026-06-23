@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"fmt"
 	"net/http"
 )
 
@@ -13,14 +12,15 @@ func serveUI(w http.ResponseWriter, r *http.Request) {
 }
 
 // pageShell wraps JS and docs content in the full HTML shell.
+// Uses string concatenation (not Sprintf) to avoid %% escaping issues.
 func pageShell(js, docs string) []byte {
-	return []byte(fmt.Sprintf(`<!DOCTYPE html>
+	html := `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DB Branch Proxy</title>
-<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.tailwindcss.com"><` + `/script>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='28' font-size='28'>&#x2B21;</text></svg>">
 <style>
 :root{--bg:#0a0a0f;--glass:rgba(255,255,255,.03);--glass-hover:rgba(255,255,255,.06);--glass-border:rgba(255,255,255,.06);--acc:#22d3ee;--acc-glow:rgba(34,211,238,.15)}
@@ -78,10 +78,15 @@ td{padding:8px 12px;border-bottom:1px solid rgba(255,255,255,.04)}
 <div id="detail" class="glass p-5 fade-in" style="min-height:200px"><p class="text-slate-500 text-sm">Select a branch to view details</p></div>
 <div class="glass p-5"><h2 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-4">Recent Events</h2><div id="journal-list" class="space-y-2 text-sm"></div></div>
 </div></div></div>
-<div id="page-docs" class="hidden prose">%s</div>
+<div id="page-docs" class="hidden prose">`
+	html += docs
+	html += `</div>
 </div>
-<script>%s</script>
-</body></html>`, docs, js))
+<script>`
+	html += js
+	html += `</script>
+</body></html>`
+	return []byte(html)
 }
 
 
