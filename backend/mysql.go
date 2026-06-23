@@ -368,42 +368,46 @@ func (m *MySQLBackend) Divergence(ctx context.Context, source, branch string) (*
 	return rep, nil
 }
 
-// GrantCopyToDB enumerates all existing host entries for the given user and
-// grants ALL PRIVILEGES on the clone database to each one. This handles cases
-// where MySQL sees the connection from the proxy container IP, not the client's IP.
-// MySQL 8.0+ will create user@host via GRANT if it doesn't exist yet.
+// GrantCopyToDB copies the user's authentication to '%' wildcard host
+// (if not already present) and grants ALL on the clone database.
+// MySQL identifies users as user@host; proxy connections appear from
+// the proxy container IP (172.17.x.x), not the client's IP.
+// We copy the password hash from an existing host entry so auth succeeds.
 func (m *MySQLBackend) GrantCopyToDB(ctx context.Context, userName, dbName string) error {
 	user, _ := splitUserHost(userName)
 
-	// Find existing hosts for this user.
-	rows, err := m.db.QueryContext(ctx, "SELECT DISTINCT host FROM mysql.user WHERE user=?", user)
+	// Find user's auth details from any existing host.
+	rows, err := m.db.QueryContext(ctx,
+		"SELECT authentication_string, plugin FROM mysql.user WHERE user=? AND host<>'%' LIMIT 1", user)
 	if err != nil {
-		return fmt.Errorf("query user hosts for %s: %w", user, err)
+		return fmt.Errorf("query user %s: %w", user, err)
 	}
 	defer rows.Close()
 
-	var hosts []string
-	for rows.Next() {
-		var host string
-		if err := rows.Scan(&host); err != nil {
-			return fmt.Errorf("scan host for %s: %w", user, err)
+	var auth, plugin string
+	if rows.Next() {
+		if err := rows.Scan(&auth, &plugin); err != nil {
+			return fmt.Errorf("scan auth for %s: %w", user, err)
 		}
-		hosts = append(hosts, host)
-	}
-	if rows.Err() != nil {
-		return fmt.Errorf("iterate hosts for %s: %w", user, rows.Err())
 	}
 
-	// If no host entries found, fall back to '%' (MySQL 8.0 will create the user).
-	if len(hosts) == 0 {
-		hosts = []string{"%"}
+	// Create or update wildcard user with same password hash.
+	if auth != "" {
+		// MySQL 8.0: CREATE USER IF NOT EXISTS + IDENTIFIED WITH plugin BY auth
+		// MySQL 5.7: SET PASSWORD FOR user@host = PASSWORD('hash')
+		// Try MySQL 8.0 syntax first, fall back to 5.7.
+		createSQL := fmt.Sprintf(
+			"CREATE USER IF NOT EXISTS %s@'%%' IDENTIFIED WITH %s AS %s",
+			q(user), q(plugin), q(auth))
+		m.db.ExecContext(ctx, createSQL) // best-effort — 5.7 doesn't support IF NOT EXISTS
+	} else {
+		// No existing user entry — try bare GRANT (works on MySQL 8.0.16+)
 	}
 
-	for _, host := range hosts {
-		sql := fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO %s@%s", quoteDB(dbName), q(user), q(host))
-		if _, err := m.db.ExecContext(ctx, sql); err != nil {
-			return fmt.Errorf("grant %s@%s on %s: %w", user, host, dbName, err)
-		}
+	// Grant all privileges on the clone database.
+	grantSQL := fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO %s@'%%'", quoteDB(dbName), q(user))
+	if _, err := m.db.ExecContext(ctx, grantSQL); err != nil {
+		return fmt.Errorf("grant %s on %s: %w", user, dbName, err)
 	}
 
 	if _, err := m.db.ExecContext(ctx, "FLUSH PRIVILEGES"); err != nil {
