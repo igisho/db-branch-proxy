@@ -10,7 +10,7 @@ function tf(t){return new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'
 function ago(t){var ms=Date.now()-new Date(t).getTime();return ms<1000?'now':ms<6e4?Math.round(ms/1000)+'s':ms<36e5?Math.round(ms/6e4)+'m':Math.round(ms/36e5)+'h ago'}
 function icons(){try{lucide.createIcons()}catch(e){}}
 
-function setText(id,val){var e=document.getElementById(id);if(e&&e.textContent!==val){e.textContent=val;e.classList.add('updating');setTimeout(function(){e.classList.remove('updating')},400)}}
+function setText(id,val){var e=document.getElementById(id);if(e&&e.textContent!==val){e.textContent=val}}
 
 function renderStats(st){
   var items=[
@@ -19,60 +19,81 @@ function renderStats(st){
     [st.dropped||0,'dropped','var(--muted)'],
     [s((st.total_size_mb||0)*1048576),'total \u00b7 TTL '+st.ttl,'var(--green)']
   ];
-  var html=items.map(function(x){return'<div class="glass stat card p-3"><div class="text-2xl font-bold" style="color:'+x[2]+'">'+x[0]+'</div><div class="text-[10px] text-slate-500 mt-0.5 uppercase tracking-wider">'+x[1]+'</div></div>'}).join('');
+  var html=items.map(function(x){return'<div class="glass card p-3"><div class="text-2xl font-bold" style="color:'+x[2]+'">'+x[0]+'</div><div class="text-[10px] text-slate-500 mt-0.5 uppercase tracking-wider">'+x[1]+'</div></div>'}).join('');
   var el=document.getElementById('stats-row');if(el&&el.innerHTML!==html)el.innerHTML=html;
 }
 
-// GitgraphJS-based tree
+// Simple hierarchical tree — no SVG, no library, just CSS
 function renderTree(branches){
-  var container=document.getElementById('gitgraph');if(!container)return;
+  var el=document.getElementById('branch-tree');if(!el)return;
   var active=branches.filter(function(b){return b.state==='ready'||b.state==='creating'});
-  container.innerHTML='';
-  if(!active.length){container.innerHTML='<p class="text-xs text-slate-600 py-4">No active branches</p>';return}
+  if(!active.length){el.innerHTML='<p class="text-xs text-slate-600 py-2">No active branches</p>';return}
 
-  var groups={};active.forEach(function(b){(groups[b.base_db]=groups[b.base_db]||[]).push(b)});
-
-  var tpl=GitgraphJS.templateExtend(GitgraphJS.TemplateName.BlackArrow,{
-    colors:['#22d3ee','#a78bfa','#f59e0b','#22c55e','#ef4444','#818cf8'],
-    branch:{lineWidth:3,label:{font:'bold 13px system-ui',borderRadius:6,bgColor:'#0e2a38'}},
-    commit:{message:{font:'13px system-ui',color:'#e2e8f0'},dot:{size:8},spacing:44}
+  // Group by base_db
+  var groups={},order=[];
+  active.forEach(function(b){
+    if(!groups[b.base_db]){groups[b.base_db]=[];order.push(b.base_db)}
+    groups[b.base_db].push(b)
   });
 
-  var gg=GitgraphJS.createGitgraph(container,tpl);
+  // Sort children by created_at
+  Object.keys(groups).forEach(function(k){groups[k].sort(function(a,b){return new Date(a.created_at)-new Date(b.created_at)})});
 
-  Object.keys(groups).forEach(function(base){
+  var h='';
+  order.forEach(function(base){
     var children=groups[base];
-    var master=gg.branch({name:base,style:{color:'#22d3ee',label:{bgColor:'#0e2a38'}}});
-    master.commit({subject:base+' source',style:{message:{color:'#64748b'},dot:{color:'#22d3ee',size:6}}});
+    h+='<div class="ml-0">';
+    // Source row
+    h+='<div class="flex items-center gap-2 py-1.5 pl-3 rounded-lg" style="border-left:2px solid var(--acc)">';
+    h+='<span class="w-2 h-2 rounded-full inline-block" style="background:var(--acc);flex-shrink:0"></span>';
+    h+='<span class="font-semibold text-sm" style="color:var(--fg)">'+base+'</span>';
+    h+='<span class="text-[10px] text-slate-600">source</span>';
+    h+='</div>';
 
-    children.sort(function(a,b){return new Date(a.created_at)-new Date(b.created_at)});
+    // Branch children
     children.forEach(function(b){
       var isSel=b.name===selected;
-      var color=isSel?'#a78bfa':b.state==='ready'?'#22c55e':'#f59e0b';
-      var branch=gg.branch({name:b.branch_id,from:master,style:{color:color,label:{bgColor:isSel?'#1a1a2e':'#0a1a0a'}}});
-      branch.commit({subject:b.state+' \u2014 '+b.table_count+' tbl \u00b7 '+s(b.size_bytes),style:{message:{color:color,font:'bold 13px system-ui'},dot:{color:color,size:isSel?10:7}}});
+      var stateColor=b.state==='ready'?'var(--green)':'#f59e0b';
+      var stateBg=b.state==='ready'?'rgba(34,197,94,.1)':'rgba(245,158,11,.1)';
+      var rowBg=isSel?'rgba(34,211,238,.06)':'';
+
+      h+='<div class="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 pl-8 ml-3 rounded" style="border-left:2px solid rgba(255,255,255,.08);background:'+rowBg+'">';
+
+      // Branch name (clickable)
+      h+='<span class="font-semibold text-sm cursor-pointer hover:underline" style="color:'+(isSel?'var(--acc)':'var(--fg)')+'" onclick="sel(\x27'+b.name+'\x27)">'+b.branch_id+'</span>';
+
+      // State badge
+      h+='<span class="text-[10px] px-2 py-0.5 rounded font-medium" style="background:'+stateBg+';color:'+stateColor+'">'+b.state+'</span>';
+
+      // Tables + size
+      h+='<span class="text-[11px] text-slate-500">'+(b.table_count||0)+' tbl</span>';
+      h+='<span class="text-[11px] text-slate-600">'+s(b.size_bytes)+'</span>';
+
+      // TTL
       if(b.expires_at){
         var secs=Math.max(0,Math.round((new Date(b.expires_at).getTime()-Date.now())/1000));
-        var tt=secs<60?secs+'s':secs<3600?Math.round(secs/60)+'m':Math.round(secs/3600)+'h';
-        branch.commit({subject:'\u23f3 '+tt,style:{message:{color:secs<60?'#ef4444':secs<300?'#f59e0b':'#64748b',font:'12px system-ui'},dot:{size:4,color:secs<60?'#ef4444':secs<300?'#f59e0b':'#64748b'}}});
+        var tt=secs<60?secs+'s':secs<3600?Math.round(secs/60)+'m':'~'+Math.round(secs/3600)+'h';
+        var tc=secs<60?'#ef4444':secs<300?'#f59e0b':'#64748b';
+        h+='<span class="text-[11px]" style="color:'+tc+'">\u23f3 '+tt+'</span>';
       }
+
+      // Selected detail
+      if(isSel){
+        h+='<span class="text-[11px] text-slate-500">last access: '+ago(b.last_access)+'</span>';
+      }
+
+      h+='</div>';
     });
+
+    h+='</div>';
   });
 
-  // Click on branch label text
-  setTimeout(function(){
-    var svg=container.querySelector('svg');if(!svg)return;
-    svg.querySelectorAll('text').forEach(function(t){
-      active.forEach(function(b){
-        if(t.textContent.trim()===b.branch_id){t.style.cursor='pointer';t.onclick=function(e){e.stopPropagation();sel(b.name)}}
-      });
-    });
-  },200);
+  el.innerHTML=h;
 }
 
 function renderDetail(br,divergence){
   var el=document.getElementById('detail-panel');if(!el)return;
-  if(!br){el.innerHTML='<p class="text-xs text-slate-600">Click a branch label to see details</p>';return}
+  if(!br){el.innerHTML='<p class="text-xs text-slate-600">Click a branch name to see details</p>';return}
   var sc={ready:'badge-ready',creating:'badge-creating',error:'badge-error',dropped:'badge-dropped'};
   var h='<div class="fade"><div class="flex items-start justify-between mb-3"><div><h3 class="text-sm font-semibold">'+br.branch_id+'</h3><p class="text-[11px] text-slate-500 mt-0.5"><span class="inline-code">'+br.name+'</span></p></div><span class="badge '+(sc[br.state]||'badge-dropped')+'">'+br.state+'</span></div>';
   h+='<div class="grid grid-cols-3 gap-2"><div class="text-center text-xs"><div class="text-lg font-bold" style="color:var(--acc)">'+(br.table_count||0)+'</div><div class="text-[10px] text-slate-500">tables</div></div><div class="text-center text-xs"><div class="text-lg font-bold" style="color:var(--green)">'+s(br.size_bytes)+'</div><div class="text-[10px] text-slate-500">size</div></div><div class="text-center text-xs"><div class="text-lg font-bold" style="color:var(--amber)">'+ago(br.last_access)+'</div><div class="text-[10px] text-slate-500">last access</div></div></div>';
@@ -116,6 +137,7 @@ async function sel(name){
   var br=data.branches.find(function(x){return x.name===name});if(!br)return;
   var div=null;try{div=await f(A+'/branches/'+encodeURIComponent(name)+'/divergence')}catch(e){}
   renderDetail(br,div);
+  renderTree(data.branches);
 }
 
 function patch(){loadDashboard()}
