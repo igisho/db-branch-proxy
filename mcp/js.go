@@ -5,10 +5,11 @@ var A='/api',selected=null,data={branches:[],stats:{},journal:[]};
 
 function f(url){return fetch(url).then(function(r){if(!r.ok)throw Error(r.status);return r.json()})}
 function s(b){return b?(b/1048576).toFixed(1)+' MB':'0 MB'}
-function u(s){var h=0,m=0,sec=0;var x;x=s.match(/(\d+)h/);if(x)h=+x[1];x=s.match(/(\d+)m/);if(x)m=+x[1];x=s.match(/([\d.]+)s/);if(x)sec=parseFloat(x[1]);return Math.round(h*3600+m*60+sec)+'s';}
+function u(s){var h=0,m=0,sec=0;var x;x=s.match(/(\d+)h/);if(x)h=+x[1];x=s.match(/(\d+)m/);if(x)m=+x[1];x=s.match(/([\d.]+)s/);if(x)sec=Math.round(parseFloat(x[1]));var parts=[];if(h)parts.push(h+'h');if(h||m)parts.push(m+'min');parts.push(sec+'s');return parts.join(' ');}
 function tf(t){return new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}
 function ago(t){var ms=Date.now()-new Date(t).getTime();return ms<1000?'now':ms<6e4?Math.round(ms/1000)+'s':ms<36e5?Math.round(ms/6e4)+'m':Math.round(ms/36e5)+'h ago'}
 function icons(){try{lucide.createIcons()}catch(e){}}
+function activeBranches(branches){return branches.filter(function(b){return b.state==='ready'||b.state==='creating'})}
 
 // Real TTL — minutes precision, not just hours
 function ttl(t){
@@ -37,7 +38,7 @@ function renderStats(st){
 
 function renderTree(branches){
   var el=document.getElementById('branch-tree');if(!el)return;
-  var active=branches.filter(function(b){return b.state==='ready'||b.state==='creating'});
+  var active=activeBranches(branches);
   if(!active.length){el.innerHTML='<p class="text-xs text-slate-600 py-2">No active branches</p>';return}
   var groups={},order=[];
   active.forEach(function(b){if(!groups[b.base_db]){groups[b.base_db]=[];order.push(b.base_db)}groups[b.base_db].push(b)});
@@ -69,7 +70,7 @@ function renderTree(branches){
 
 function renderDetail(br,divergence){
   var el=document.getElementById('detail-panel');if(!el)return;
-  if(!br){el.innerHTML='<p class="text-xs text-slate-600">Click a branch name to see details</p>';return}
+  if(!br){el.innerHTML='<p class="text-xs text-slate-600">No active branch selected</p>';return}
   var sc={ready:'badge-ready',creating:'badge-creating',error:'badge-error',dropped:'badge-dropped'};
   var t=ttl(br.expires_at);
   var h='<div class="fade"><div class="flex items-start justify-between mb-3"><div><h3 class="text-sm font-semibold">'+br.branch_id+'</h3><p class="text-[11px] text-slate-500 mt-0.5"><span class="inline-code">'+br.name+'</span></p></div><span class="badge '+(sc[br.state]||'badge-dropped')+'">'+br.state+'</span></div>';
@@ -148,14 +149,22 @@ function renderActivity(j){
 async function loadDashboard(){
   try{
     var b=await f(A+'/branches')||[],j=await f(A+'/journal?limit=30')||[],st=await f(A+'/stats');
+    var active=activeBranches(b);
     setText('uptime','uptime '+u(st.uptime||''));
     renderStats(st);data.branches=b;data.stats=st;data.journal=j;
     renderTree(b);renderActivity(j);
-    if(selected){var br=b.find(function(x){return x.name===selected});if(br){var div=null;try{div=await f(A+'/branches/'+encodeURIComponent(selected)+'/divergence')}catch(e){}renderDetail(br,div)}}
-    else if(b.length>0)sel(b[0].name);
+    if(selected){
+      var br=active.find(function(x){return x.name===selected});
+      if(br){var div=null;try{div=await f(A+'/branches/'+encodeURIComponent(selected)+'/divergence')}catch(e){}renderDetail(br,div)}
+      else{selected=null}
+    }
+    if(!selected){
+      if(active.length>0)sel(active[0].name);
+      else renderDetail(null,null);
+    }
   }catch(e){console.warn('load failed',e)}
 }
-async function sel(name){selected=name;var br=data.branches.find(function(x){return x.name===name});if(!br)return;var div=null;try{div=await f(A+'/branches/'+encodeURIComponent(name)+'/divergence')}catch(e){}renderDetail(br,div);renderTree(data.branches)}
+async function sel(name){selected=name;var br=activeBranches(data.branches).find(function(x){return x.name===name});if(!br){selected=null;renderDetail(null,null);renderTree(data.branches);return}var div=null;try{div=await f(A+'/branches/'+encodeURIComponent(name)+'/divergence')}catch(e){}renderDetail(br,div);renderTree(data.branches)}
 function patch(){loadDashboard()}
 
 function setupNav(){
