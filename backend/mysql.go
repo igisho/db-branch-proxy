@@ -292,7 +292,7 @@ func (m *MySQLBackend) PurgeDropped(ctx context.Context) (branchesDeleted, journ
 	defer tx.Rollback()
 
 	res, err := tx.ExecContext(ctx,
-		"DELETE j FROM `__db_branch_proxy`.`clone_journal` j JOIN `__db_branch_proxy`.`branches` b ON b.name=j.branch_name WHERE b.state='dropped'")
+		"DELETE FROM `__db_branch_proxy`.`clone_journal` WHERE branch_name IN (SELECT name FROM (SELECT name FROM `__db_branch_proxy`.`branches` WHERE state='dropped') dropped)")
 	if err != nil {
 		return 0, 0, err
 	}

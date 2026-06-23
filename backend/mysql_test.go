@@ -385,7 +385,7 @@ func TestJournalCustomLimit(t *testing.T) {
 func TestPurgeDropped(t *testing.T) {
 	mb, mock := newTestBackend(t)
 	mock.ExpectBegin()
-	mock.ExpectExec("DELETE j FROM `__db_branch_proxy`.`clone_journal` j JOIN `__db_branch_proxy`.`branches` b ON b.name=j.branch_name WHERE b.state='dropped'").
+	mock.ExpectExec(`DELETE FROM ` + "`__db_branch_proxy`.`clone_journal`" + ` WHERE branch_name IN \(SELECT name FROM \(SELECT name FROM ` + "`__db_branch_proxy`.`branches`" + ` WHERE state='dropped'\) dropped\)`).
 		WillReturnResult(sqlmock.NewResult(0, 4))
 	mock.ExpectExec("DELETE FROM `__db_branch_proxy`.`branches` WHERE state='dropped'").
 		WillReturnResult(sqlmock.NewResult(0, 2))
