@@ -12,7 +12,7 @@ function a(x){var ms=Date.now()-new Date(x).getTime();if(ms<60000)return 'now';v
 function d(s){return({'ready':'<span class=\"status-dot dot-ready\"></span>','creating':'<span class=\"status-dot dot-creating\"></span>','error':'<span class=\"status-dot dot-error\"></span>','dropped':'<span class=\"status-dot dot-dropped\"></span>'})[s]+' '+s}
 
 function renderTabs(){T.innerHTML=tabs.map(function(t,i){return'<span class=\"tab'+(i===tab?' active':'')+'\" onclick=\"nav('+i+')\">'+t.e+' '+t.l+'</span>'}).join('')}
-function nav(i){tab=i;C.style.display=i===0?'block':'none';D.style.display=i===1?'block':'none';renderTabs();if(i===0)loadDashboard()}
+function nav(i){tab=i;if(i===0){C.classList.remove('hidden');D.classList.add('hidden')}else{C.classList.add('hidden');D.classList.remove('hidden')}renderTabs();if(i===0)loadDashboard()}
 
 async function loadDashboard(){
   try{
