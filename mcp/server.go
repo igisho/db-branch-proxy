@@ -1,14 +1,5 @@
-// Package mcp provides a minimal MCP (Model Context Protocol) HTTP+SSE endpoint
-// for AI agents to manage database branches.
-//
-// The MCP protocol is implemented as a JSON-RPC 2.0 over HTTP POST, with optional
-// SSE streaming for server-initiated messages (used for lifecycle notifications).
-//
-// Tools exposed:
-//   - list_branches: list all active branches with status and TTL info
-//   - create_branch: manually create a branch (normally auto-created on connect)
-//   - drop_branch: drop a branch immediately
-//   - get_status: proxy health and connection stats
+// Package mcp provides a minimal MCP (Model Context Protocol) HTTP server
+// for agent lifecycle management over database branches.
 package mcp
 
 import (
@@ -24,153 +15,226 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// Server implements an MCP-compatible HTTP JSON-RPC endpoint.
+// Server handles JSON-RPC and SSE requests.
 type Server struct {
-	cfg config.Config
-	bm  *branch.Manager
-
-	mu      sync.Mutex
-	started time.Time
-
-	// SSE subscribers for lifecycle events.
-	sseClients map[chan string]struct{}
+	cfg      config.Config
+	branches *branch.Manager
+	started  time.Time
+	mu       sync.Mutex
+	sse      map[chan string]struct{}
 }
 
-// NewServer creates an MCP HTTP server.
-func NewServer(cfg config.Config, bm *branch.Manager) *Server {
-	return &Server{
-		cfg:        cfg,
-		bm:         bm,
-		started:    time.Now(),
-		sseClients: make(map[chan string]struct{}),
+// Start begins listening on the configured MCP port. Non-blocking — runs the HTTP server.
+func Start(cfg config.Config, bm *branch.Manager) error {
+	s := &Server{
+		cfg:      cfg,
+		branches: bm,
+		started:  time.Now(),
+		sse:      make(map[chan string]struct{}),
 	}
-}
 
-// Start begins listening for HTTP requests on the configured MCP port.
-func (s *Server) Start() error {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/mcp", s.handleJSONRPC)
-	mux.HandleFunc("/mcp/sse", s.handleSSE)
-	mux.HandleFunc("/health", s.handleHealth)
+	mux.HandleFunc("/mcp", s.rpc)
+	mux.HandleFunc("/mcp/sse", s.sseHandler)
+	mux.HandleFunc("/health", s.health)
 
-	addr := fmt.Sprintf(":%d", s.cfg.MCPPort)
-	logrus.WithField("mcp_port", s.cfg.MCPPort).Info("MCP server starting")
-
-	return http.ListenAndServe(addr, mux)
+	logrus.WithField("port", cfg.MCPPort).Info("MCP server starting")
+	return http.ListenAndServe(fmt.Sprintf(":%d", cfg.MCPPort), mux)
 }
 
-// ---- JSON-RPC handler ----
+// ---- JSON-RPC ----
 
-// jsonRPCRequest is a JSON-RPC 2.0 request.
-type jsonRPCRequest struct {
+type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      interface{}     `json:"id,omitempty"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
 }
 
-// jsonRPCResponse is a JSON-RPC 2.0 response.
-type jsonRPCResponse struct {
+type rpcResponse struct {
 	JSONRPC string      `json:"jsonrpc"`
 	ID      interface{} `json:"id,omitempty"`
 	Result  interface{} `json:"result,omitempty"`
-	Error   *rpcError   `json:"error,omitempty"`
+	Error   *rpcErr     `json:"error,omitempty"`
 }
 
-type rpcError struct {
+type rpcErr struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 }
 
-func (s *Server) handleJSONRPC(w http.ResponseWriter, r *http.Request) {
+func (s *Server) rpc(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		writeJSON(w, 405, rpcResponse{JSONRPC: "2.0", Error: &rpcErr{Code: -32600, Message: "POST required"}})
 		return
 	}
 
-	var req jsonRPCRequest
+	var req rpcRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.writeError(w, nil, -32700, "Parse error")
+		writeJSON(w, 400, rpcResponse{JSONRPC: "2.0", Error: &rpcErr{Code: -32700, Message: "Parse error"}})
 		return
 	}
 
-	var result interface{}
-	var rpcErr *rpcError
+	res := s.dispatch(req)
+	writeJSON(w, 200, res)
+}
 
+func (s *Server) dispatch(req rpcRequest) rpcResponse {
 	switch req.Method {
 	case "initialize":
-		result = map[string]interface{}{
-			"protocolVersion": "2024-11-05",
-			"serverInfo": map[string]interface{}{
-				"name":    "db-branch-proxy",
-				"version": "1.0.0",
-			},
-			"capabilities": map[string]interface{}{
-				"tools": map[string]bool{},
-			},
-		}
-
+		return s.initialize(req)
 	case "tools/list":
-		result = s.listTools()
-
+		return s.toolsList(req)
 	case "tools/call":
-		result, rpcErr = s.callTool(req.Params)
-
+		return s.toolCall(req)
 	default:
-		rpcErr = &rpcError{Code: -32601, Message: fmt.Sprintf("Method not found: %s", req.Method)}
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcErr{Code: -32601, Message: "unknown method"}}
 	}
+}
 
-	w.Header().Set("Content-Type", "application/json")
-	resp := jsonRPCResponse{
+func (s *Server) initialize(req rpcRequest) rpcResponse {
+	return rpcResponse{
 		JSONRPC: "2.0",
 		ID:      req.ID,
-		Result:  result,
-		Error:   rpcErr,
+		Result: map[string]interface{}{
+			"protocolVersion": "2024-11-05",
+			"serverInfo":      map[string]string{"name": "db-branch-proxy", "version": "1.0.0"},
+			"capabilities":    map[string]map[string]bool{"tools": {}},
+		},
 	}
-	json.NewEncoder(w).Encode(resp)
 }
 
-func (s *Server) writeError(w http.ResponseWriter, id interface{}, code int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(jsonRPCResponse{
+func (s *Server) toolsList(req rpcRequest) rpcResponse {
+	tools := []map[string]interface{}{
+		{
+			"name":        "list_branches",
+			"description": "List all active database branches with status and TTL info.",
+			"inputSchema": map[string]interface{}{"type": "object", "properties": map[string]interface{}{}},
+		},
+		{
+			"name":        "create_branch",
+			"description": "Manually create a branch by cloning the base database. Usual creation is automatic on first connect; use this for pre-warming.",
+			"inputSchema": map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"base_db":   map[string]string{"type": "string", "description": "Base database name"},
+					"branch_id": map[string]string{"type": "string", "description": "Branch identifier (e.g. feature-x)"},
+				},
+				"required": []string{"base_db", "branch_id"},
+			},
+		},
+		{
+			"name":        "drop_branch",
+			"description": "Drop a branch database immediately, removing all its data.",
+			"inputSchema": map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"name": map[string]string{"type": "string", "description": "Full branch database name"},
+				},
+				"required": []string{"name"},
+			},
+		},
+		{
+			"name":        "get_status",
+			"description": "Proxy health and active branch summary.",
+			"inputSchema": map[string]interface{}{"type": "object", "properties": map[string]interface{}{}},
+		},
+	}
+	return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]interface{}{"tools": tools}}
+}
+
+func (s *Server) toolCall(req rpcRequest) rpcResponse {
+	var args struct {
+		Name      string                 `json:"name"`
+		Arguments map[string]interface{} `json:"arguments"`
+	}
+	if err := json.Unmarshal(req.Params, &args); err != nil {
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcErr{Code: -32602, Message: "invalid params"}}
+	}
+
+	result, err := s.runTool(args.Name, args.Arguments)
+	if err != nil {
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcErr{Code: -32000, Message: err.Error()}}
+	}
+
+	return rpcResponse{
 		JSONRPC: "2.0",
-		ID:      id,
-		Error:   &rpcError{Code: code, Message: message},
-	})
+		ID:      req.ID,
+		Result:  map[string]interface{}{"content": []map[string]interface{}{{"type": "text", "text": result}}},
+	}
 }
 
-// ---- SSE handler ----
+func (s *Server) runTool(name string, args map[string]interface{}) (string, error) {
+	switch name {
+	case "list_branches":
+		return toJSON(s.branches.List())
 
-func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
+	case "create_branch":
+		base, _ := args["base_db"].(string)
+		branchID, _ := args["branch_id"].(string)
+		if base == "" || branchID == "" {
+			return "", fmt.Errorf("base_db and branch_id required")
+		}
+		info, err := s.branches.GetOrCreate(context.Background(), base, branchID)
+		if err != nil {
+			return "", err
+		}
+		return toJSON(info)
+
+	case "drop_branch":
+		name, _ := args["name"].(string)
+		if name == "" {
+			return "", fmt.Errorf("name required")
+		}
+		if err := s.branches.Drop(context.Background(), name); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf(`{"status":"dropped","name":"%s"}`, name), nil
+
+	case "get_status":
+		list := s.branches.List()
+		snapshot := map[string]interface{}{
+			"status":       "ok",
+			"uptime":       time.Since(s.started).String(),
+			"branch_count": len(list),
+			"branches":     list,
+		}
+		return toJSON(snapshot)
+
+	default:
+		return "", fmt.Errorf("unknown tool: %s", name)
+	}
+}
+
+// ---- SSE ----
+
+func (s *Server) sseHandler(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "Streaming not supported", http.StatusInternalServerError)
+		http.Error(w, "streaming unsupported", 500)
 		return
 	}
-
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
 	ch := make(chan string, 16)
 	s.mu.Lock()
-	s.sseClients[ch] = struct{}{}
+	s.sse[ch] = struct{}{}
 	s.mu.Unlock()
 
 	defer func() {
 		s.mu.Lock()
-		delete(s.sseClients, ch)
+		delete(s.sse, ch)
 		s.mu.Unlock()
 	}()
 
-	// Send initial status.
 	fmt.Fprintf(w, "data: {\"type\":\"connected\"}\n\n")
 	flusher.Flush()
 
-	ctx := r.Context()
 	for {
 		select {
-		case <-ctx.Done():
+		case <-r.Context().Done():
 			return
 		case msg := <-ch:
 			fmt.Fprintf(w, "data: %s\n\n", msg)
@@ -179,191 +243,27 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// ---- Health check ----
+// ---- Health ----
 
-func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	uptime := time.Since(s.started).String()
-	branches := s.bm.ListBranches()
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	list := s.branches.List()
+	writeJSON(w, 200, map[string]interface{}{
+		"status":       "ok",
+		"uptime":       time.Since(s.started).String(),
+		"branch_count": len(list),
+		"branches":     list,
+	})
+}
 
+// ---- Helpers ----
+
+func writeJSON(w http.ResponseWriter, code int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":        "ok",
-		"uptime":        uptime,
-		"branch_count":  len(branches),
-		"branches":      branches,
-	})
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
 }
 
-// ---- Tool implementations ----
-
-type toolDef struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	InputSchema map[string]interface{} `json:"inputSchema"`
-}
-
-func (s *Server) listTools() map[string]interface{} {
-	tools := []toolDef{
-		{
-			Name:        "list_branches",
-			Description: "List all active database branches with their status, base DB, TTL info, and creation time.",
-			InputSchema: map[string]interface{}{
-				"type":       "object",
-				"properties": map[string]interface{}{},
-			},
-		},
-		{
-			Name:        "create_branch",
-			Description: "Manually create a branch by cloning the base database. Normally branches are auto-created on first connect. Use this for pre-warming.",
-			InputSchema: map[string]interface{}{
-				"type": "object",
-				"properties": map[string]interface{}{
-					"base_db": map[string]string{
-						"type":        "string",
-						"description": "Name of the base database to clone from.",
-					},
-					"branch_id": map[string]string{
-						"type":        "string",
-						"description": "Branch identifier (e.g. feature-xyz). Full DB name will be {base}__{branch}.",
-					},
-				},
-				"required": []string{"base_db", "branch_id"},
-			},
-		},
-		{
-			Name:        "drop_branch",
-			Description: "Drop a branch database immediately, deleting all its data.",
-			InputSchema: map[string]interface{}{
-				"type": "object",
-				"properties": map[string]interface{}{
-					"name": map[string]string{
-						"type":        "string",
-						"description": "Full database name of the branch to drop (e.g. align-test__feature-xyz).",
-					},
-				},
-				"required": []string{"name"},
-			},
-		},
-		{
-			Name:        "get_status",
-			Description: "Get proxy health status, uptime, and active connection info.",
-			InputSchema: map[string]interface{}{
-				"type":       "object",
-				"properties": map[string]interface{}{},
-			},
-		},
-	}
-
-	return map[string]interface{}{"tools": tools}
-}
-
-type toolCallParams struct {
-	Name      string                 `json:"name"`
-	Arguments map[string]interface{} `json:"arguments"`
-}
-
-func (s *Server) callTool(raw json.RawMessage) (interface{}, *rpcError) {
-	var params toolCallParams
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("Invalid params: %v", err)}
-	}
-
-	switch params.Name {
-	case "list_branches":
-		branches := s.bm.ListBranches()
-		return map[string]interface{}{
-			"content": []map[string]interface{}{
-				{
-					"type": "text",
-					"text": mustJSON(branches),
-				},
-			},
-		}, nil
-
-	case "create_branch":
-		baseDB, _ := params.Arguments["base_db"].(string)
-		branchID, _ := params.Arguments["branch_id"].(string)
-		if baseDB == "" || branchID == "" {
-			return nil, &rpcError{Code: -32602, Message: "base_db and branch_id are required"}
-		}
-
-		info, err := s.bm.GetOrCreateBranch(context.Background(), baseDB, branchID)
-		if err != nil {
-			return nil, &rpcError{Code: -32000, Message: fmt.Sprintf("Failed to create branch: %v", err)}
-		}
-
-		return map[string]interface{}{
-			"content": []map[string]interface{}{
-				{
-					"type": "text",
-					"text": mustJSON(info),
-				},
-			},
-		}, nil
-
-	case "drop_branch":
-		name, _ := params.Arguments["name"].(string)
-		if name == "" {
-			return nil, &rpcError{Code: -32602, Message: "name is required"}
-		}
-
-		if err := s.bm.DropBranch(context.Background(), name); err != nil {
-			return nil, &rpcError{Code: -32000, Message: fmt.Sprintf("Failed to drop branch: %v", err)}
-		}
-
-		return map[string]interface{}{
-			"content": []map[string]interface{}{
-				{
-					"type": "text",
-					"text": fmt.Sprintf(`{"status":"dropped","name":"%s"}`, name),
-				},
-			},
-		}, nil
-
-	case "get_status":
-		branches := s.bm.ListBranches()
-		uptime := time.Since(s.started).String()
-		return map[string]interface{}{
-			"content": []map[string]interface{}{
-				{
-					"type": "text",
-					"text": mustJSON(map[string]interface{}{
-						"status":       "ok",
-						"uptime":       uptime,
-						"branch_count": len(branches),
-						"branches":     branches,
-					}),
-				},
-			},
-		}, nil
-
-	default:
-		return nil, &rpcError{Code: -32601, Message: fmt.Sprintf("Tool not found: %s", params.Name)}
-	}
-}
-
-// ---- Notification broadcasting ----
-
-// NotifyBroadcast sends an SSE event to all connected clients.
-func (s *Server) NotifyBroadcast(eventType string, data interface{}) {
-	payload, _ := json.Marshal(map[string]interface{}{
-		"type": eventType,
-		"data": data,
-	})
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for ch := range s.sseClients {
-		select {
-		case ch <- string(payload):
-		default:
-			// Client too slow, skip.
-		}
-	}
-}
-
-func mustJSON(v interface{}) string {
-	b, _ := json.MarshalIndent(v, "", "  ")
-	return string(b)
+func toJSON(v interface{}) (string, error) {
+	b, err := json.MarshalIndent(v, "", "  ")
+	return string(b), err
 }

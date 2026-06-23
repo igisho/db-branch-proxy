@@ -1,6 +1,8 @@
 module gitlab.showcheeks.sk/lobster.link/db-branch-proxy
 
-go 1.21
+go 1.21.0
+
+toolchain go1.22.10
 
 require (
 	github.com/go-sql-driver/mysql v1.9.3
