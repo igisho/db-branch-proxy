@@ -57,7 +57,7 @@ deploy:
       -e DB_PASSWORD=$DB_PASSWORD
       -e DB_BRANCH_SOURCE_GUARD=${DB_SOURCE_GUARD:-align-test}
       -e DB_BRANCH_TTL="30m"
-      -e DB_BRANCH_LOG_LEVEL="info"
+      -e LOG_LEVEL="info"
       -e HOST_OS="Unraid"
       -e HOST_CONTAINERNAME=$PROJECT_NAME
       -l net.unraid.docker.managed=dockerman
