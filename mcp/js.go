@@ -32,11 +32,10 @@ function renderTree(branches){
 
   var groups={};active.forEach(function(b){(groups[b.base_db]=groups[b.base_db]||[]).push(b)});
 
-  var tpl=GitgraphJS.templateExtend(GitgraphJS.TemplateName.Metro,{
+  var tpl=GitgraphJS.templateExtend(GitgraphJS.TemplateName.BlackArrow,{
     colors:['#22d3ee','#a78bfa','#f59e0b','#22c55e','#ef4444','#818cf8'],
-    branch:{lineWidth:3,label:{font:'bold 13px system-ui',borderRadius:6}},
-    commit:{message:{displayAuthor:false,displayHash:false,font:'13px system-ui',color:'#e2e8f0'},dot:{size:8},spacing:44},
-    tag:{font:'bold 10px system-ui'}
+    branch:{lineWidth:3,label:{font:'bold 13px system-ui',borderRadius:6,bgColor:'#0e2a38'}},
+    commit:{message:{font:'13px system-ui',color:'#e2e8f0'},dot:{size:8},spacing:44}
   });
 
   var gg=GitgraphJS.createGitgraph(container,tpl);
