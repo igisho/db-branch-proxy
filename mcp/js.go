@@ -5,7 +5,7 @@ var A='/api',selected=null,data={branches:[],stats:{},journal:[]};
 
 function f(url){return fetch(url).then(function(r){if(!r.ok)throw Error(r.status);return r.json()})}
 function s(b){return b?(b/1048576).toFixed(1)+' MB':'0 MB'}
-function u(s){var p=s.split('h');return p.length>1?p[0]+'h '+p[1].split('m')[0]+'m':s}
+function u(s){var h=0,m=0,sec=0;var x;x=s.match(/(\d+)h/);if(x)h=+x[1];x=s.match(/(\d+)m/);if(x)m=+x[1];x=s.match(/([\d.]+)s/);if(x)sec=parseFloat(x[1]);return Math.round(h*3600+m*60+sec)+'s';}
 function tf(t){return new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}
 function ago(t){var ms=Date.now()-new Date(t).getTime();return ms<1000?'now':ms<6e4?Math.round(ms/1000)+'s':ms<36e5?Math.round(ms/6e4)+'m':Math.round(ms/36e5)+'h ago'}
 function icons(){try{lucide.createIcons()}catch(e){}}
