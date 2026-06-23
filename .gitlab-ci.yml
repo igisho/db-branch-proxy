@@ -84,11 +84,15 @@ gh-mirror:
       set -e
       git config user.email "mylobsterlink@gmail.com"
       git config user.name "LobsterLink"
+      # Push entire repo to GitHub (empty repo needs full history first)
+      git remote add github "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" || true
+      git push github main:main --force
+      # Now create a cleaned branch and push that as main
       git checkout -b mirror-branch
       rm -f .gitlab-ci.yml docker-compose.yml Dockerfile .dockerignore
       git add -A
       git diff --staged --quiet || git commit -m "mirror: strip local deploy files [ci skip]"
-      git push "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" mirror-branch:main --force
+      git push github mirror-branch:main --force
       echo "Mirror done"
   only:
     - main
