@@ -94,6 +94,7 @@ td{padding:8px 12px;border-bottom:1px solid rgba(255,255,255,.04)}
     </div>
   </div>
 </div>
+</div>
 
 <div id="page-docs" class="hidden prose mt-8">` + docs + `</div>
 </div>
