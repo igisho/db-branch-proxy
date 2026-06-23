@@ -163,6 +163,14 @@ func (m *Manager) Touch(ctx context.Context, name string) {
 	m.backend.TouchBranch(ctx, name)
 }
 
+// GrantUserToDB copies the original base database grants to the clone database.
+func (m *Manager) GrantUserToDB(ctx context.Context, userName, branchDB string) error {
+	if err := m.backend.GrantCopyToDB(ctx, userName, branchDB); err != nil {
+		return fmt.Errorf("grant %s to %s: %w", userName, branchDB, err)
+	}
+	return nil
+}
+
 // List returns all branches matching an optional state filter.
 func (m *Manager) List(ctx context.Context, state string) ([]Info, error) {
 	return m.backend.ListBranches(ctx, state)

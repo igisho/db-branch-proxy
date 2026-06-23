@@ -88,6 +88,9 @@ type Backend interface {
 	TableCount(ctx context.Context, dbName string) (int, error)
 	SizeBytes(ctx context.Context, dbName string) (int64, error)
 	Divergence(ctx context.Context, source, branch string) (*DivergenceReport, error)
+
+	// GRANT management
+	GrantCopyToDB(ctx context.Context, userName, dbName string) error
 }
 
 // SystemDatabases that must never be cloned or dropped.

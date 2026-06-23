@@ -65,6 +65,7 @@ func (m *mockBackend) AtomicInsertBranch(_ context.Context, row backend.BranchRo
 	m.branches[row.Name] = row
 	return true, nil
 }
+func (m *mockBackend) GrantCopyToDB(_ context.Context, user, db string) error { return nil }
 func (m *mockBackend) UpdateBranchState(_ context.Context, name, state, errMsg string) error {
 	if br, ok := m.branches[name]; ok {
 		br.State = state

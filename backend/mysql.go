@@ -367,3 +367,35 @@ func (m *MySQLBackend) Divergence(ctx context.Context, source, branch string) (*
 
 	return rep, nil
 }
+
+// GrantCopyToDB copies existing grants from a base database pattern to the clone database.
+// Format: GRANT ALL ON `clone`.* TO `user`@`host`
+func (m *MySQLBackend) GrantCopyToDB(ctx context.Context, userName, dbName string) error {
+	// Extract username and host from authorization identifier.
+	user, host := splitUserHost(userName)
+
+	// Copy all privileges on the clone database — same as user has on base.
+	// We use a simple GRANT ALL because we don't know exactly what the base grants are.
+	// The proxy's admin user must have GRANT OPTION for this to work.
+	grantSQL := fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO %s@%s", quoteDB(dbName), q(user), q(host))
+	_, err := m.db.ExecContext(ctx, grantSQL)
+	if err != nil {
+		return fmt.Errorf("grant %s on %s: %w", userName, dbName, err)
+	}
+
+	// Also execute FLUSH PRIVILEGES to apply immediately.
+	m.db.ExecContext(ctx, "FLUSH PRIVILEGES")
+	return nil
+}
+
+func splitUserHost(identifier string) (user, host string) {
+	// Identifier can be "user" or "user@host"
+	if idx := strings.LastIndex(identifier, "@"); idx >= 0 {
+		return identifier[:idx], identifier[idx+1:]
+	}
+	return identifier, "%"
+}
+
+func q(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}

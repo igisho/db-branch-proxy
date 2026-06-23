@@ -1,6 +1,3 @@
-// Package proxy implements a transparent MySQL protocol proxy.
-// When the database name in the MySQL handshake contains a branch separator,
-// the proxy auto-creates a cloned branch database before forwarding the connection.
 package proxy
 
 import (
@@ -23,37 +20,28 @@ type Server struct {
 	listener net.Listener
 }
 
-// Start begins listening on the configured proxy port.
 func Start(cfg config.Config, bm *branch.Manager) (*Server, error) {
 	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.ProxyPort))
 	if err != nil {
 		return nil, fmt.Errorf("listen :%d: %w", cfg.ProxyPort, err)
 	}
-
 	srv := &Server{cfg: cfg, bm: bm, listener: ln}
-
 	logrus.WithFields(logrus.Fields{
 		"port":    cfg.ProxyPort,
 		"backend": cfg.DBAddr(),
 	}).Info("Proxy listening")
-
 	go srv.serve()
 	return srv, nil
 }
 
-// Stop closes the listener.
 func (s *Server) Stop() {
-	if s.listener != nil {
-		s.listener.Close()
-	}
+	if s.listener != nil { s.listener.Close() }
 }
 
 func (s *Server) serve() {
 	for {
 		conn, err := s.listener.Accept()
-		if err != nil {
-			return // listener closed
-		}
+		if err != nil { return }
 		go s.handle(conn)
 	}
 }
@@ -66,10 +54,8 @@ type connPair struct {
 
 func (s *Server) handle(client net.Conn) {
 	defer client.Close()
-
 	log := logrus.WithField("client", client.RemoteAddr().String())
 
-	// Connect to backend MySQL.
 	mysql, err := net.DialTimeout("tcp", s.cfg.DBAddr(), s.cfg.ConnTimeout)
 	if err != nil {
 		log.WithError(err).Error("Backend connection failed")
@@ -81,54 +67,46 @@ func (s *Server) handle(client net.Conn) {
 	s.setKeepAlive(client)
 	s.setKeepAlive(mysql)
 
-	// Handshake: forward greeting → forward client response (with branch detection).
-	if !s.handshake(cp) {
-		return
-	}
-
-	// Bidirectional forward.
+	if !s.handshake(cp) { return }
 	s.forwardLoop(cp)
 }
 
 func (s *Server) handshake(cp *connPair) bool {
-	// 1. Read MySQL greeting, forward to client.
+	// 1. Forward MySQL greeting to client.
 	greet, err := readPacket(cp.mysql)
-	if err != nil {
-		cp.log.WithError(err).Error("Read greeting failed")
-		return false
-	}
-	if err := writePacket(cp.client, greet); err != nil {
-		return false
-	}
+	if err != nil { cp.log.WithError(err).Error("Read greeting failed"); return false }
+	if err := writePacket(cp.client, greet); err != nil { return false }
 
 	// 2. Read client handshake.
 	hs, err := readPacket(cp.client)
-	if err != nil {
-		cp.log.WithError(err).Error("Read handshake failed")
-		return false
-	}
+	if err != nil { cp.log.WithError(err).Error("Read handshake failed"); return false }
 
-	// 3. Detect branch database name and ensure clone exists.
-	if dbName := parseDB(hs); dbName != "" && s.bm.IsBranch(dbName) {
+	// 3. Detect branch in handshake DB field.
+	dbName, userName := parseHandshake(hs.data)
+	if dbName != "" && s.bm.IsBranch(dbName) {
 		base, bid := s.bm.Parse(dbName)
-		cp.log = cp.log.WithFields(logrus.Fields{"db": dbName, "base": base, "branch": bid})
+		cp.log = cp.log.WithFields(logrus.Fields{"db": dbName, "base": base, "branch": bid, "user": userName})
 		cp.log.Info("Branch detected — auto-creating")
+
+		// Clone + grant before forwarding handshake to MySQL.
 		if _, err := s.bm.GetOrCreate(context.Background(), base, bid); err != nil {
-			cp.log.WithError(err).Error("Auto-create branch failed — connection will proceed anyway")
+			cp.log.WithError(err).Error("Auto-create branch failed")
+			return false
+		}
+		if userName != "" {
+			if err := s.bm.GrantUserToDB(context.Background(), userName, dbName); err != nil {
+				cp.log.WithError(err).Error("Failed to grant privileges to clone")
+				return false
+			}
 		}
 	}
 
-	// 4. Forward handshake to MySQL.
-	if err := writePacket(cp.mysql, hs); err != nil {
-		return false
-	}
+	// 4. Forward handshake to MySQL (unchanged — grants now exist).
+	if err := writePacket(cp.mysql, hs); err != nil { return false }
 
-	// 5. Forward MySQL response to client.
+	// 5. Forward MySQL auth response to client.
 	resp, err := readPacket(cp.mysql)
-	if err != nil {
-		cp.log.WithError(err).Error("Read response failed")
-		return false
-	}
+	if err != nil { cp.log.WithError(err).Error("Read response failed"); return false }
 	return writePacket(cp.client, resp) == nil
 }
 
@@ -136,20 +114,17 @@ func (s *Server) forwardLoop(cp *connPair) {
 	done := make(chan struct{})
 	errs := make(chan error, 2)
 
-	// Client → MySQL.
 	go func() {
 		defer close(done)
 		s.forwardClientToMySQL(cp, errs)
 	}()
-
-	// MySQL → Client.
 	go func() {
 		_, err := io.Copy(cp.client, cp.mysql)
 		errs <- err
 	}()
 
 	<-done
-	cp.mysql.Close() // stop the io.Copy
+	cp.mysql.Close()
 	cp.log.Info("Connection closed")
 }
 
@@ -157,27 +132,20 @@ func (s *Server) forwardClientToMySQL(cp *connPair, errs chan<- error) {
 	var buf [4096]byte
 	for {
 		n, err := cp.client.Read(buf[:])
-		if err != nil {
-			errs <- err
-			return
-		}
-
-		// Check for USE dbname command to detect branch switch.
+		if err != nil { errs <- err; return }
 		if dbName := extractUse(buf[:n]); dbName != "" && s.bm.IsBranch(dbName) {
-			base, bid := s.bm.Parse(dbName)
-			cp.log.WithFields(logrus.Fields{"use_db": dbName}).Info("USE detected")
+			cp.log.WithField("use_db", dbName).Info("USE detected")
 			s.bm.Touch(context.Background(), dbName)
-			s.bm.GetOrCreate(context.Background(), base, bid)
+			base, bid := s.bm.Parse(dbName)
+			if _, err := s.bm.GetOrCreate(context.Background(), base, bid); err != nil {
+				cp.log.WithError(err).Error("USE branch create failed")
+			}
 		}
-
-		if _, err := cp.mysql.Write(buf[:n]); err != nil {
-			errs <- err
-			return
-		}
+		if _, err := cp.mysql.Write(buf[:n]); err != nil { errs <- err; return }
 	}
 }
 
-// ---- MySQL packet helpers ----
+// ---- Packet I/O ----
 
 type packet struct {
 	seq  int
@@ -186,15 +154,11 @@ type packet struct {
 
 func readPacket(conn net.Conn) (*packet, error) {
 	header := make([]byte, 4)
-	if _, err := io.ReadFull(conn, header); err != nil {
-		return nil, err
-	}
+	if _, err := io.ReadFull(conn, header); err != nil { return nil, err }
 	length := int(header[0]) | int(header[1])<<8 | int(header[2])<<16
 	seq := int(header[3])
 	payload := make([]byte, length)
-	if _, err := io.ReadFull(conn, payload); err != nil {
-		return nil, err
-	}
+	if _, err := io.ReadFull(conn, payload); err != nil { return nil, err }
 	return &packet{seq: seq, data: append(header, payload...)}, nil
 }
 
@@ -203,80 +167,69 @@ func writePacket(conn net.Conn, p *packet) error {
 	return err
 }
 
-// parseDB extracts the database name from a client handshake response packet.
-func parseDB(p *packet) string {
-	pl := p.data[4:] // strip 4-byte header
-	if len(pl) < 32 {
-		return ""
-	}
+// ---- Handshake parsing ----
 
-	pos := 32 // skip capabilities(4)+maxPacketSize(4)+charset(1)+reserved(23)
+// parseHandshake extracts the database name and username from a MySQL handshake packet.
+func parseHandshake(data []byte) (dbName, userName string) {
+	pl := data[4:] // strip 4-byte header
+	if len(pl) < 32 { return "", "" }
+	pos := 32
 
-	// Skip null-terminated username.
-	for pos < len(pl) && pl[pos] != 0 {
-		pos++
-	}
+	// Username: from pos to first NUL.
+	userStart := pos
+	for pos < len(pl) && pl[pos] != 0 { pos++ }
+	userName = string(pl[userStart:pos])
 	pos++ // skip NUL
 
-	if pos >= len(pl) {
-		return ""
-	}
+	if pos >= len(pl) { return "", "" }
 
-	// Skip length-prefixed auth response.
-	if pos < len(pl) {
-		authLen := int(pl[pos])
-		pos += 1 + authLen
-	}
+	// Auth response (length-prefixed).
+	authLen := int(pl[pos])
+	pos += 1 + authLen
+	if pos >= len(pl) { return "", "" }
 
-	if pos >= len(pl) {
-		return ""
-	}
+	// Next null-terminated field.
+	fieldStart := pos
+	for pos < len(pl) && pl[pos] != 0 { pos++ }
+	if pos <= fieldStart { return "", "" }
 
-	// Read next null-terminated field.
-	end := pos
-	for end < len(pl) && pl[end] != 0 {
-		end++
-	}
-	if end <= pos {
-		return ""
-	}
+	field := string(pl[fieldStart:pos])
 
-	field := string(pl[pos:end])
-
-	// Check if it's an auth plugin name.
-	if field == "mysql_native_password" || field == "caching_sha2_password" || field == "sha256_password" {
-		pos = end + 1
-		start := pos
-		for pos < len(pl) && pl[pos] != 0 {
-			pos++
+	if isAuthPlugin(field) {
+		pos++ // skip NUL
+		dbStart := pos
+		for pos < len(pl) && pl[pos] != 0 { pos++ }
+		if pos > dbStart {
+			return string(pl[dbStart:pos]), userName
 		}
-		if pos > start {
-			return string(pl[start:pos])
-		}
-		return ""
+		return "", ""
 	}
 
 	if isDBName(field) {
-		return field
+		return field, userName
 	}
-	return ""
+	return "", ""
 }
 
-func isDBName(s string) bool {
-	return len(s) > 0
+func isAuthPlugin(s string) bool {
+	return s == "mysql_native_password" || s == "caching_sha2_password" || s == "sha256_password"
 }
 
-// extractUse parses a USE database_name command from a MySQL COM_QUERY packet.
-// Packet layout: header(4) + cmd(1, must be 0x03=COM_QUERY) + "USE {dbname}"
+func isDBName(s string) bool { return len(s) > 0 }
+
+// parseDB is the legacy single-return version for tests.
+func parseDB(p *packet) string {
+	n, _ := parseHandshake(p.data)
+	return n
+}
+
+// ---- USE command detection ----
+
 func extractUse(data []byte) string {
-	if len(data) < 9 || data[4] != 0x03 {
-		return ""
-	}
+	if len(data) < 9 || data[4] != 0x03 { return "" }
 	query := string(data[5:])
 	dbName, found := strings.CutPrefix(query, "USE ")
-	if !found {
-		dbName, found = strings.CutPrefix(query, "use ")
-	}
+	if !found { dbName, found = strings.CutPrefix(query, "use ") }
 	if !found { return "" }
 	dbName = strings.TrimSuffix(dbName, ";")
 	return strings.TrimSpace(dbName)
