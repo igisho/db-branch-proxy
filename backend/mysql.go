@@ -368,17 +368,46 @@ func (m *MySQLBackend) Divergence(ctx context.Context, source, branch string) (*
 	return rep, nil
 }
 
-// GrantCopyToDB ensures the user has full privileges on the clone database.
-// Uses '%' wildcard host because MySQL sees connections from the proxy container IP,
-// not the original client IP. Authentication is already handled at proxy level.
+// GrantCopyToDB enumerates all existing host entries for the given user and
+// grants ALL PRIVILEGES on the clone database to each one. This handles cases
+// where MySQL sees the connection from the proxy container IP, not the client's IP.
+// MySQL 8.0+ will create user@host via GRANT if it doesn't exist yet.
 func (m *MySQLBackend) GrantCopyToDB(ctx context.Context, userName, dbName string) error {
 	user, _ := splitUserHost(userName)
-	grantSQL := fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO %s@'%%'", quoteDB(dbName), q(user))
-	if _, err := m.db.ExecContext(ctx, grantSQL); err != nil {
-		return fmt.Errorf("grant %s on %s: %w", userName, dbName, err)
+
+	// Find existing hosts for this user.
+	rows, err := m.db.QueryContext(ctx, "SELECT DISTINCT host FROM mysql.user WHERE user=?", user)
+	if err != nil {
+		return fmt.Errorf("query user hosts for %s: %w", user, err)
 	}
+	defer rows.Close()
+
+	var hosts []string
+	for rows.Next() {
+		var host string
+		if err := rows.Scan(&host); err != nil {
+			return fmt.Errorf("scan host for %s: %w", user, err)
+		}
+		hosts = append(hosts, host)
+	}
+	if rows.Err() != nil {
+		return fmt.Errorf("iterate hosts for %s: %w", user, rows.Err())
+	}
+
+	// If no host entries found, fall back to '%' (MySQL 8.0 will create the user).
+	if len(hosts) == 0 {
+		hosts = []string{"%"}
+	}
+
+	for _, host := range hosts {
+		sql := fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO %s@%s", quoteDB(dbName), q(user), q(host))
+		if _, err := m.db.ExecContext(ctx, sql); err != nil {
+			return fmt.Errorf("grant %s@%s on %s: %w", user, host, dbName, err)
+		}
+	}
+
 	if _, err := m.db.ExecContext(ctx, "FLUSH PRIVILEGES"); err != nil {
-		return fmt.Errorf("flush after grant %s on %s: %w", userName, dbName, err)
+		return fmt.Errorf("flush after grant %s on %s: %w", user, dbName, err)
 	}
 	return nil
 }
