@@ -20,15 +20,12 @@ func main() {
 	cfg := config.Load()
 	cfg.SetupLogging()
 
-	// Build source guard from env.
 	var sourceGuard map[string]bool
 	if raw := os.Getenv("DB_BRANCH_SOURCE_GUARD"); raw != "" {
 		sourceGuard = make(map[string]bool)
 		for _, db := range strings.Split(raw, ",") {
 			db = strings.TrimSpace(db)
-			if db != "" {
-				sourceGuard[db] = true
-			}
+			if db != "" { sourceGuard[db] = true }
 		}
 	}
 
@@ -48,6 +45,11 @@ func main() {
 		logrus.WithError(err).Fatal("Failed to connect to database")
 	}
 	defer db.Close()
+
+	// Bootstrap metadata schema.
+	if err := db.Bootstrap(context.Background()); err != nil {
+		logrus.WithError(err).Fatal("Failed to bootstrap schema")
+	}
 
 	branches := branch.New(db, branch.Options{
 		Separator:    cfg.Separator,
@@ -78,7 +80,8 @@ func main() {
 	srv.Stop()
 
 	if os.Getenv("DB_BRANCH_CLEANUP_ON_EXIT") == "true" {
-		for _, bi := range branches.List() {
+		list, _ := branches.List(context.Background(), "")
+		for _, bi := range list {
 			branches.Drop(context.Background(), bi.Name)
 		}
 	}
@@ -87,12 +90,8 @@ func main() {
 }
 
 func mapKeys(m map[string]bool) []string {
-	if m == nil {
-		return nil
-	}
+	if m == nil { return nil }
 	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
+	for k := range m { keys = append(keys, k) }
 	return keys
 }

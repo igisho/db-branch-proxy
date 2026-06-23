@@ -166,7 +166,7 @@ func (s *Server) forwardClientToMySQL(cp *connPair, errs chan<- error) {
 		if dbName := extractUse(buf[:n]); dbName != "" && s.bm.IsBranch(dbName) {
 			base, bid := s.bm.Parse(dbName)
 			cp.log.WithFields(logrus.Fields{"use_db": dbName}).Info("USE detected")
-			s.bm.Touch(dbName)
+			s.bm.Touch(context.Background(), dbName)
 			s.bm.GetOrCreate(context.Background(), base, bid)
 		}
 

@@ -11,13 +11,13 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// MySQLManager implements Backend using a real MySQL connection.
-type MySQLManager struct {
+// MySQLBackend implements Backend against a real MySQL server.
+type MySQLBackend struct {
 	db *sql.DB
 }
 
-// NewMySQL opens a MySQL connection pool and verifies connectivity.
-func NewMySQL(cfg ConnectionConfig) (*MySQLManager, error) {
+// NewMySQL opens a connection pool, pings, and returns a ready backend.
+func NewMySQL(cfg ConnectionConfig) (*MySQLBackend, error) {
 	timeout, err := time.ParseDuration(cfg.Timeout)
 	if err != nil {
 		timeout = 10 * time.Second
@@ -27,9 +27,8 @@ func NewMySQL(cfg ConnectionConfig) (*MySQLManager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sql.Open: %w", err)
 	}
-
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(1)
+	db.SetMaxOpenConns(6)
+	db.SetMaxIdleConns(2)
 	db.SetConnMaxLifetime(5 * time.Minute)
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -38,109 +37,316 @@ func NewMySQL(cfg ConnectionConfig) (*MySQLManager, error) {
 		db.Close()
 		return nil, fmt.Errorf("ping: %w", err)
 	}
-
-	return &MySQLManager{db: db}, nil
+	return &MySQLBackend{db: db}, nil
 }
 
-func (m *MySQLManager) Close() error { return m.db.Close() }
+func (m *MySQLBackend) Close() error { return m.db.Close() }
 
-func (m *MySQLManager) DatabaseExists(ctx context.Context, name string) (bool, error) {
-	var count int
+// ---- Schema bootstrap ----
+
+func (m *MySQLBackend) Bootstrap(ctx context.Context) error {
+	ddl := []string{
+		`CREATE DATABASE IF NOT EXISTS ` + "`__db_branch_proxy`",
+		`CREATE TABLE IF NOT EXISTS ` + "`__db_branch_proxy`.`branches`" + ` (
+			id INT AUTO_INCREMENT PRIMARY KEY,
+			name VARCHAR(128) NOT NULL UNIQUE,
+			base_db VARCHAR(64) NOT NULL,
+			branch_id VARCHAR(64) NOT NULL,
+			state ENUM('creating','ready','error','dropped') NOT NULL DEFAULT 'creating',
+			table_count INT NOT NULL DEFAULT 0,
+			size_bytes BIGINT NOT NULL DEFAULT 0,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			last_access TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+			dropped_at TIMESTAMP NULL,
+			clone_error TEXT NULL,
+			INDEX idx_state (state),
+			INDEX idx_expired (state, last_access)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS ` + "`__db_branch_proxy`.`clone_journal`" + ` (
+			id INT AUTO_INCREMENT PRIMARY KEY,
+			branch_name VARCHAR(128) NOT NULL,
+			event VARCHAR(32) NOT NULL,
+			details TEXT NULL,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			INDEX idx_branch (branch_name),
+			INDEX idx_created (created_at)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS ` + "`__db_branch_proxy`.`migrations`" + ` (
+			version INT PRIMARY KEY,
+			applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`INSERT IGNORE INTO ` + "`__db_branch_proxy`.`migrations`" + ` (version) VALUES (1)`,
+	}
+	for _, q := range ddl {
+		if _, err := m.db.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("bootstrap: %w", err)
+		}
+	}
+	logrus.Info("Schema bootstrap complete (version 1)")
+	return nil
+}
+
+// ---- Database DDL ----
+
+func (m *MySQLBackend) DatabaseExists(ctx context.Context, name string) (bool, error) {
+	var c int
 	err := m.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?", name,
-	).Scan(&count)
-	return count > 0, err
+		"SELECT COUNT(*) FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME=?", name).Scan(&c)
+	return c > 0, err
 }
 
-func (m *MySQLManager) CreateDatabase(ctx context.Context, name string) error {
+func (m *MySQLBackend) CreateDatabase(ctx context.Context, name string) error {
+	if IsSystemDatabase(name) { return fmt.Errorf("SAFETY: %q is a system database", name) }
 	_, err := m.db.ExecContext(ctx, fmt.Sprintf("CREATE DATABASE %s", quoteDB(name)))
-	if err != nil {
-		return fmt.Errorf("create %s: %w", name, err)
-	}
-	logrus.WithField("database", name).Info("Created database")
-	return nil
+	return err
 }
 
-// DropDatabase removes a database and all its data. Irreversible.
-// Hard-rejects system databases as a safety belt.
-func (m *MySQLManager) DropDatabase(ctx context.Context, name string) error {
-	if IsSystemDatabase(name) {
-		return fmt.Errorf("SAFETY: refusing to drop system database %q", name)
-	}
+func (m *MySQLBackend) DropDatabase(ctx context.Context, name string) error {
+	if IsSystemDatabase(name) { return fmt.Errorf("SAFETY: %q is a system database", name) }
 	_, err := m.db.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s", quoteDB(name)))
-	if err != nil {
-		return fmt.Errorf("drop %s: %w", name, err)
-	}
-	logrus.WithField("database", name).Info("Dropped database")
-	return nil
+	return err
 }
 
-// CloneDatabase copies all tables and data from sourceDB to targetDB.
-// Hard-rejects system databases as clone sources.
-func (m *MySQLManager) CloneDatabase(ctx context.Context, sourceDB, targetDB string) error {
-	if IsSystemDatabase(sourceDB) {
-		return fmt.Errorf("SAFETY: refusing to clone from system database %q", sourceDB)
-	}
-	if IsSystemDatabase(targetDB) {
-		return fmt.Errorf("SAFETY: refusing to clone into system database %q", targetDB)
-	}
-	if strings.EqualFold(sourceDB, targetDB) {
-		return fmt.Errorf("SAFETY: source and target are the same database %q", sourceDB)
-	}
-	log := logrus.WithFields(logrus.Fields{"source": sourceDB, "target": targetDB})
+func (m *MySQLBackend) CloneDatabase(ctx context.Context, src, tgt string) error {
+	if IsSystemDatabase(src) { return fmt.Errorf("SAFETY: source %q is system", src) }
+	if IsSystemDatabase(tgt) { return fmt.Errorf("SAFETY: target %q is system", tgt) }
+	if strings.EqualFold(src, tgt) { return fmt.Errorf("SAFETY: src==tgt %q", src) }
 
-	if err := m.CreateDatabase(ctx, targetDB); err != nil {
-		return fmt.Errorf("clone: %w", err)
+	if err := m.CreateDatabase(ctx, tgt); err != nil {
+		return fmt.Errorf("clone create target: %w", err)
 	}
 
-	if err := m.cloneTables(ctx, sourceDB, targetDB); err != nil {
-		log.WithError(err).Error("Clone failed, dropping partial target")
-		m.DropDatabase(context.Background(), targetDB)
-		return fmt.Errorf("clone %s → %s: %w", sourceDB, targetDB, err)
-	}
-
-	log.Info("Database cloned successfully")
-	return nil
-}
-
-func (m *MySQLManager) cloneTables(ctx context.Context, src, tgt string) error {
 	rows, err := m.db.QueryContext(ctx,
-		"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'", src,
-	)
+		"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE'", src)
 	if err != nil {
-		return fmt.Errorf("list tables: %w", err)
+		return fmt.Errorf("clone list tables: %w", err)
 	}
 	defer rows.Close()
 
 	var tables []string
 	for rows.Next() {
 		var t string
-		if err := rows.Scan(&t); err != nil {
-			return err
-		}
+		if err := rows.Scan(&t); err != nil { return err }
 		tables = append(tables, t)
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	if len(tables) == 0 {
-		logrus.WithField("source", src).Warn("Source database has no tables")
-		return nil
-	}
-
-	logrus.WithFields(logrus.Fields{"source": src, "tables": len(tables)}).Info("Cloning tables")
+	if err := rows.Err(); err != nil { return err }
 
 	for _, table := range tables {
 		srcName := quoteTable(src, table)
 		tgtName := quoteTable(tgt, table)
-
 		if _, err := m.db.ExecContext(ctx, fmt.Sprintf("CREATE TABLE %s LIKE %s", tgtName, srcName)); err != nil {
-			return fmt.Errorf("table %s: %w", table, err)
+			m.DropDatabase(context.Background(), tgt)
+			return fmt.Errorf("clone table %s: %w", table, err)
 		}
 		if _, err := m.db.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s SELECT * FROM %s", tgtName, srcName)); err != nil {
-			return fmt.Errorf("copy %s: %w", table, err)
+			m.DropDatabase(context.Background(), tgt)
+			return fmt.Errorf("clone copy %s: %w", table, err)
 		}
 	}
+
+	// Update stats after clone.
+	tableCount := len(tables)
+	size, _ := m.SizeBytes(ctx, tgt)
+	m.db.ExecContext(ctx, "UPDATE `__db_branch_proxy`.`branches` SET table_count=?, size_bytes=? WHERE name=?",
+		tableCount, size, tgt)
+
 	return nil
+}
+
+// ---- Branch persistence ----
+
+func (m *MySQLBackend) InsertBranch(ctx context.Context, row BranchRow) error {
+	_, err := m.db.ExecContext(ctx,
+		"INSERT INTO `__db_branch_proxy`.`branches` (name,base_db,branch_id,state) VALUES (?,?,?,?)",
+		row.Name, row.BaseDB, row.BranchID, row.State)
+	return err
+}
+
+func (m *MySQLBackend) UpdateBranchState(ctx context.Context, name, state, errMsg string) error {
+	if errMsg != "" {
+		_, err := m.db.ExecContext(ctx,
+			"UPDATE `__db_branch_proxy`.`branches` SET state=?, clone_error=? WHERE name=?", state, errMsg, name)
+		return err
+	}
+	_, err := m.db.ExecContext(ctx,
+		"UPDATE `__db_branch_proxy`.`branches` SET state=?, clone_error=NULL WHERE name=?", state, name)
+	return err
+}
+
+func (m *MySQLBackend) TouchBranch(ctx context.Context, name string) error {
+	_, err := m.db.ExecContext(ctx,
+		"UPDATE `__db_branch_proxy`.`branches` SET last_access=NOW() WHERE name=?", name)
+	return err
+}
+
+func (m *MySQLBackend) MarkDropped(ctx context.Context, name string) error {
+	_, err := m.db.ExecContext(ctx,
+		"UPDATE `__db_branch_proxy`.`branches` SET state='dropped', dropped_at=NOW() WHERE name=?", name)
+	if err != nil {
+		return err
+	}
+	// Update stats from latest known values before marking dropped
+	tableCount, _ := m.TableCount(ctx, name)
+	size, _ := m.SizeBytes(ctx, name)
+	if tableCount > 0 || size > 0 {
+		m.db.ExecContext(ctx, "UPDATE `__db_branch_proxy`.`branches` SET table_count=?, size_bytes=? WHERE name=?",
+			tableCount, size, name)
+	}
+	return nil
+}
+
+func (m *MySQLBackend) GetBranch(ctx context.Context, name string) (*BranchRow, error) {
+	r := &BranchRow{}
+	var droppedAt sql.NullTime
+	var cloneErr sql.NullString
+	err := m.db.QueryRowContext(ctx,
+		`SELECT name,base_db,branch_id,state,table_count,size_bytes,created_at,last_access,dropped_at,clone_error
+		 FROM `+"`__db_branch_proxy`.`branches`"+` WHERE name=?`, name,
+	).Scan(&r.Name, &r.BaseDB, &r.BranchID, &r.State, &r.TableCount, &r.SizeBytes,
+		&r.CreatedAt, &r.LastAccess, &droppedAt, &cloneErr)
+	if err == sql.ErrNoRows { return nil, nil }
+	if err != nil { return nil, err }
+	if droppedAt.Valid { r.DroppedAt = &droppedAt.Time }
+	if cloneErr.Valid { r.CloneError = cloneErr.String }
+	return r, nil
+}
+
+func (m *MySQLBackend) ListBranches(ctx context.Context, state string) ([]BranchRow, error) {
+	query := "SELECT name,base_db,branch_id,state,table_count,size_bytes,created_at,last_access,dropped_at,COALESCE(clone_error,'') FROM `__db_branch_proxy`.`branches`"
+	args := []interface{}{}
+	if state != "" {
+		query += " WHERE state=?"
+		args = append(args, state)
+	}
+	query += " ORDER BY created_at DESC"
+
+	rows, err := m.db.QueryContext(ctx, query, args...)
+	if err != nil { return nil, err }
+	defer rows.Close()
+
+	var result []BranchRow
+	for rows.Next() {
+		var r BranchRow
+		var droppedAt sql.NullTime
+		if err := rows.Scan(&r.Name, &r.BaseDB, &r.BranchID, &r.State, &r.TableCount, &r.SizeBytes,
+			&r.CreatedAt, &r.LastAccess, &droppedAt, &r.CloneError); err != nil {
+			return nil, err
+		}
+		if droppedAt.Valid { r.DroppedAt = &droppedAt.Time }
+		result = append(result, r)
+	}
+	return result, rows.Err()
+}
+
+func (m *MySQLBackend) ListExpired(ctx context.Context, ttl time.Duration) ([]BranchRow, error) {
+	rows, err := m.db.QueryContext(ctx,
+		"SELECT name,base_db,branch_id,state,table_count,size_bytes,created_at,last_access,dropped_at,COALESCE(clone_error,'') FROM `__db_branch_proxy`.`branches` WHERE state='ready' AND last_access < DATE_SUB(NOW(), INTERVAL ? SECOND)",
+		int(ttl.Seconds()))
+	if err != nil { return nil, err }
+	defer rows.Close()
+
+	var result []BranchRow
+	for rows.Next() {
+		var r BranchRow
+		var droppedAt sql.NullTime
+		if err := rows.Scan(&r.Name, &r.BaseDB, &r.BranchID, &r.State, &r.TableCount, &r.SizeBytes,
+			&r.CreatedAt, &r.LastAccess, &droppedAt, &r.CloneError); err != nil {
+			return nil, err
+		}
+		if droppedAt.Valid { r.DroppedAt = &droppedAt.Time }
+		result = append(result, r)
+	}
+	return result, rows.Err()
+}
+
+// ---- Journal ----
+
+func (m *MySQLBackend) LogEvent(ctx context.Context, branchName, event, details string) error {
+	_, err := m.db.ExecContext(ctx,
+		"INSERT INTO `__db_branch_proxy`.`clone_journal` (branch_name,event,details) VALUES (?,?,?)",
+		branchName, event, details)
+	return err
+}
+
+func (m *MySQLBackend) Journal(ctx context.Context, limit int) ([]JournalEvent, error) {
+	if limit <= 0 { limit = 50 }
+	rows, err := m.db.QueryContext(ctx,
+		"SELECT branch_name,event,COALESCE(details,''),created_at FROM `__db_branch_proxy`.`clone_journal` ORDER BY id DESC LIMIT ?", limit)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	var result []JournalEvent
+	for rows.Next() {
+		var e JournalEvent
+		if err := rows.Scan(&e.BranchName, &e.Event, &e.Details, &e.CreatedAt); err != nil { return nil, err }
+		result = append(result, e)
+	}
+	return result, rows.Err()
+}
+
+// ---- Statistics ----
+
+func (m *MySQLBackend) TableCount(ctx context.Context, dbName string) (int, error) {
+	var c int
+	err := m.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE'", dbName).Scan(&c)
+	return c, err
+}
+
+func (m *MySQLBackend) SizeBytes(ctx context.Context, dbName string) (int64, error) {
+	var size sql.NullInt64
+	err := m.db.QueryRowContext(ctx,
+		"SELECT SUM(data_length+index_length) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=?", dbName).Scan(&size)
+	if err != nil { return 0, err }
+	return size.Int64, nil
+}
+
+func (m *MySQLBackend) Divergence(ctx context.Context, source, branch string) (*DivergenceReport, error) {
+	rep := &DivergenceReport{BranchName: branch, SourceDB: source, SchemaMatch: true}
+
+	// Get table lists.
+	srcTables := make(map[string]bool)
+	brTables := make(map[string]bool)
+
+	rows, err := m.db.QueryContext(ctx,
+		"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE'", source)
+	if err != nil { return nil, err }
+	for rows.Next() { var t string; rows.Scan(&t); srcTables[t] = true }
+	rows.Close()
+
+	rows, err = m.db.QueryContext(ctx,
+		"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE'", branch)
+	if err != nil { return nil, err }
+	for rows.Next() { var t string; rows.Scan(&t); brTables[t] = true }
+	rows.Close()
+
+	// Tables added/dropped in branch.
+	for t := range brTables {
+		if !srcTables[t] { rep.TablesAdded = append(rep.TablesAdded, t) }
+	}
+	for t := range srcTables {
+		if !brTables[t] { rep.TablesDropped = append(rep.TablesDropped, t) }
+	}
+	if len(rep.TablesAdded) > 0 || len(rep.TablesDropped) > 0 {
+		rep.SchemaMatch = false
+	}
+
+	// Row count diffs for common tables.
+	var totalBr, totalSrc int64
+	for t := range srcTables {
+		if !brTables[t] { continue }
+		var brCount, srcCount int64
+		m.db.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM %s", quoteTable(branch, t))).Scan(&brCount)
+		m.db.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM %s", quoteTable(source, t))).Scan(&srcCount)
+		totalBr += brCount
+		totalSrc += srcCount
+		if brCount != srcCount {
+			rep.RowDiffs = append(rep.RowDiffs, RowDiff{Table: t, BranchRows: brCount, SourceRows: srcCount, Delta: brCount - srcCount})
+		}
+	}
+	rep.BranchRows = totalBr
+	rep.SourceRows = totalSrc
+	rep.BranchSize, _ = m.SizeBytes(ctx, branch)
+	rep.SourceSize, _ = m.SizeBytes(ctx, source)
+
+	return rep, nil
 }

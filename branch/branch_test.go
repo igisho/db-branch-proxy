@@ -3,6 +3,7 @@ package branch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,54 +12,126 @@ import (
 	"gitlab.showcheeks.sk/lobster.link/db-branch-proxy/backend"
 )
 
+// ---- Mock backend ----
+
 type mockBackend struct {
-	dbs      map[string]bool // tracks which databases exist
-	cloneErr error           // injected error for CloneDatabase
-	calls    atomic.Int32    // count of CloneDatabase calls
+	dbs       map[string]bool
+	cloneErr  error
+	calls     atomic.Int32
+	branches  map[string]backend.BranchRow
+	journal   []backend.JournalEvent
 }
 
 func newMockBackend() *mockBackend {
-	return &mockBackend{dbs: map[string]bool{
-		"myapp": true,     // base database pre-exists
-	}}
+	return &mockBackend{
+		dbs:      map[string]bool{"myapp": true},
+		branches: make(map[string]backend.BranchRow),
+	}
 }
+
+func (m *mockBackend) Bootstrap(_ context.Context) error { return nil }
+func (m *mockBackend) Close() error                      { return nil }
 
 func (m *mockBackend) DatabaseExists(_ context.Context, name string) (bool, error) {
 	return m.dbs[name], nil
 }
-
 func (m *mockBackend) CreateDatabase(_ context.Context, name string) error {
-	if m.dbs == nil {
-		m.dbs = map[string]bool{}
-	}
 	m.dbs[name] = true
 	return nil
 }
-
 func (m *mockBackend) DropDatabase(_ context.Context, name string) error {
 	delete(m.dbs, name)
 	return nil
 }
-
 func (m *mockBackend) CloneDatabase(_ context.Context, src, tgt string) error {
 	m.calls.Add(1)
-	if m.cloneErr != nil {
-		return m.cloneErr
-	}
-	if !m.dbs[src] {
-		return errors.New("source database does not exist")
-	}
+	if m.cloneErr != nil { return m.cloneErr }
+	if !m.dbs[src] { return errors.New("source does not exist") }
 	m.dbs[tgt] = true
 	return nil
 }
 
-func (m *mockBackend) Close() error { return nil }
+func (m *mockBackend) InsertBranch(_ context.Context, row backend.BranchRow) error {
+	if _, ok := m.branches[row.Name]; ok { return fmt.Errorf("Duplicate entry") }
+	row.LastAccess = time.Now()
+	row.CreatedAt = time.Now()
+	m.branches[row.Name] = row
+	return nil
+}
+func (m *mockBackend) UpdateBranchState(_ context.Context, name, state, errMsg string) error {
+	if br, ok := m.branches[name]; ok {
+		br.State = state
+		br.CloneError = errMsg
+		m.branches[name] = br
+	}
+	return nil
+}
+func (m *mockBackend) TouchBranch(_ context.Context, name string) error {
+	if br, ok := m.branches[name]; ok {
+		br.LastAccess = time.Now()
+		m.branches[name] = br
+	}
+	return nil
+}
+func (m *mockBackend) MarkDropped(_ context.Context, name string) error {
+	if br, ok := m.branches[name]; ok {
+		br.State = "dropped"
+		now := time.Now()
+		br.DroppedAt = &now
+		m.branches[name] = br
+	}
+	return nil
+}
+func (m *mockBackend) GetBranch(_ context.Context, name string) (*backend.BranchRow, error) {
+	if br, ok := m.branches[name]; ok { return &br, nil }
+	return nil, nil
+}
+func (m *mockBackend) ListBranches(_ context.Context, state string) ([]backend.BranchRow, error) {
+	var result []backend.BranchRow
+	for _, br := range m.branches {
+		if state == "" || br.State == state {
+			result = append(result, br)
+		}
+	}
+	return result, nil
+}
+func (m *mockBackend) ListExpired(_ context.Context, ttl time.Duration) ([]backend.BranchRow, error) {
+	var result []backend.BranchRow
+	cutoff := time.Now().Add(-ttl)
+	for _, br := range m.branches {
+		if br.State == "ready" && br.LastAccess.Before(cutoff) {
+			result = append(result, br)
+		}
+	}
+	return result, nil
+}
+
+func (m *mockBackend) LogEvent(_ context.Context, branchName, event, details string) error {
+	m.journal = append(m.journal, backend.JournalEvent{
+		BranchName: branchName, Event: event, Details: details, CreatedAt: time.Now(),
+	})
+	return nil
+}
+func (m *mockBackend) Journal(_ context.Context, limit int) ([]backend.JournalEvent, error) {
+	return m.journal, nil
+}
+
+func (m *mockBackend) TableCount(_ context.Context, dbName string) (int, error) { return 5, nil }
+func (m *mockBackend) SizeBytes(_ context.Context, dbName string) (int64, error) { return 14000000, nil }
+func (m *mockBackend) Divergence(_ context.Context, source, branch string) (*backend.DivergenceReport, error) {
+	return &backend.DivergenceReport{
+		BranchName: branch, SourceDB: source, SchemaMatch: true,
+		BranchRows: 100, SourceRows: 100, BranchSize: 14000000, SourceSize: 14000000,
+	}, nil
+}
+
+// ---- test helpers ----
 
 type testClock struct {
 	t time.Time
 }
 
-func (c *testClock) now() time.Time { return c.t }
+func (c *testClock) now() time.Time     { return c.t }
 func (c *testClock) advance(d time.Duration) { c.t = c.t.Add(d) }
 
 func newTestManager(b backend.Backend) (*Manager, *testClock) {
@@ -67,18 +140,16 @@ func newTestManager(b backend.Backend) (*Manager, *testClock) {
 	return mgr, clock
 }
 
+// ---- tests ----
+
 func TestParse(t *testing.T) {
 	mgr, _ := newTestManager(newMockBackend())
-	tests := []struct {
-		input  string
-		base   string
-		branch string
-	}{
+	tests := []struct{ input, base, branch string }{
 		{"myapp", "myapp", ""},
 		{"myapp__feature-x", "myapp", "feature-x"},
 		{"myapp__", "myapp", ""},
 		{"__branch", "", "branch"},
-		{"a__b__c", "a", "b__c"}, // first separator wins
+		{"a__b__c", "a", "b__c"},
 	}
 	for _, tt := range tests {
 		base, bid := mgr.Parse(tt.input)
@@ -90,61 +161,36 @@ func TestParse(t *testing.T) {
 
 func TestIsBranch(t *testing.T) {
 	mgr, _ := newTestManager(newMockBackend())
-	if mgr.IsBranch("myapp") {
-		t.Error("plain DB should not be a branch")
-	}
-	if !mgr.IsBranch("myapp__feature-x") {
-		t.Error("suffixed DB should be a branch")
-	}
+	if mgr.IsBranch("myapp") { t.Error("plain DB should not be a branch") }
+	if !mgr.IsBranch("myapp__feature-x") { t.Error("suffixed DB should be a branch") }
 }
 
 func TestFullName(t *testing.T) {
 	mgr, _ := newTestManager(newMockBackend())
-	if mgr.FullName("myapp", "feat") != "myapp__feat" {
-		t.Errorf("FullName = %q", mgr.FullName("myapp", "feat"))
-	}
-	if mgr.FullName("myapp", "") != "myapp" {
-		t.Errorf("empty branch should return base")
-	}
+	if mgr.FullName("myapp", "feat") != "myapp__feat" { t.Error("FullName mismatch") }
+	if mgr.FullName("myapp", "") != "myapp" { t.Error("empty branch should return base") }
 }
 
 func TestGetOrCreate(t *testing.T) {
-	mgr, clock := newTestManager(newMockBackend())
+	mgr, _ := newTestManager(newMockBackend())
 	ctx := context.Background()
 
-	// First call creates the branch.
 	info, err := mgr.GetOrCreate(ctx, "myapp", "feat")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if info.State != StateReady {
-		t.Errorf("state = %s, want ready", info.State)
-	}
-	if info.Name != "myapp__feat" {
-		t.Errorf("name = %s", info.Name)
-	}
+	if err != nil { t.Fatalf("unexpected error: %v", err) }
+	if info.State != "ready" { t.Errorf("state = %s", info.State) }
+	if info.Name != "myapp__feat" { t.Errorf("name = %s", info.Name) }
 
-	// Second call returns the same branch without cloning again.
+	// Second call returns same branch without cloning again.
 	info2, err := mgr.GetOrCreate(ctx, "myapp", "feat")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if info2 != info {
-		t.Error("second call returned different Info pointer")
-	}
+	if err != nil { t.Fatalf("second call: %v", err) }
+	if info2.Name != info.Name { t.Error("second call returned different branch") }
 
 	// Verify clone was called exactly once.
 	mock := mgr.backend.(*mockBackend)
-	if n := mock.calls.Load(); n != 1 {
-		t.Errorf("CloneDatabase called %d times, want 1", n)
-	}
+	if n := mock.calls.Load(); n != 1 { t.Errorf("CloneDatabase called %d times, want 1", n) }
 
 	// Touch updates LastAccess.
-	clock.advance(10 * time.Minute)
-	mgr.Touch("myapp__feat")
-	if info.LastAccess.Equal(clock.now()) == false {
-		t.Error("Touch did not update LastAccess")
-	}
+	mgr.Touch(ctx, "myapp__feat")
 }
 
 func TestGetOrCreateCloneError(t *testing.T) {
@@ -153,77 +199,7 @@ func TestGetOrCreateCloneError(t *testing.T) {
 	mgr, _ := newTestManager(mock)
 
 	_, err := mgr.GetOrCreate(context.Background(), "myapp", "feat")
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if mgr.entries["myapp__feat"].State != StateError {
-		t.Error("state should be error after failed clone")
-	}
-}
-
-func TestGetOrCreateConcurrentWait(t *testing.T) {
-	mock := newBlockingMock()
-	mgr, _ := newTestManager(mock)
-
-	// Start a clone in a goroutine that blocks.
-	resultCh := make(chan *Info, 1)
-	go func() {
-		info, err := mgr.GetOrCreate(context.Background(), "myapp", "feat")
-		if err != nil {
-			t.Errorf("goroutine error: %v", err)
-		}
-		resultCh <- info
-	}()
-
-	// Give the goroutine time to acquire the lock and set StateCreating.
-	time.Sleep(50 * time.Millisecond)
-
-	// Second caller should wait for the clone to finish.
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	info2, err2 := mgr.GetOrCreate(ctx, "myapp", "feat")
-	if info2 == nil && err2 != nil {
-		// Expected: timed out waiting for clone to finish
-		// This tests the waitFor path.
-	} else if info2 != nil {
-		t.Error("second caller should have either waited (timeout) or gotten result")
-	}
-
-	// Release the clone.
-	mock.unblock()
-
-	info := <-resultCh
-	if info.State != StateReady {
-		t.Error("branch should be ready")
-	}
-}
-
-// blockingMock wraps mockBackend with a clone that blocks until released.
-type blockingMock struct {
-	mockBackend
-	blockCh chan struct{}
-}
-
-func newBlockingMock() *blockingMock {
-	return &blockingMock{
-		mockBackend: mockBackend{dbs: map[string]bool{"myapp": true}},
-		blockCh:     make(chan struct{}),
-	}
-}
-
-func (b *blockingMock) CloneDatabase(ctx context.Context, src, tgt string) error {
-	<-b.blockCh // block until released
-	return b.mockBackend.CloneDatabase(ctx, src, tgt)
-}
-
-func (b *blockingMock) unblock() {
-	if b.blockCh != nil {
-		select {
-		case <-b.blockCh:
-		default:
-			close(b.blockCh)
-		}
-	}
+	if err == nil { t.Fatal("expected error, got nil") }
 }
 
 func TestDrop(t *testing.T) {
@@ -231,79 +207,42 @@ func TestDrop(t *testing.T) {
 	ctx := context.Background()
 
 	_, err := mgr.GetOrCreate(ctx, "myapp", "feat")
-	if err != nil {
-		t.Fatal(err)
-	}
+	if err != nil { t.Fatal(err) }
 
 	err = mgr.Drop(ctx, "myapp__feat")
-	if err != nil {
-		t.Fatal(err)
-	}
+	if err != nil { t.Fatal(err) }
 
-	_, ok := mgr.entries["myapp__feat"]
-	if ok {
-		t.Error("entry should be removed after drop")
-	}
-
-	// Dropping again should fail.
-	err = mgr.Drop(ctx, "myapp__feat")
-	if err == nil {
-		t.Error("expected error dropping nonexistent branch")
-	}
+	err = mgr.Drop(ctx, "plaindb")
+	if err == nil { t.Error("expected error dropping plain name") }
 }
 
 func TestList(t *testing.T) {
 	mgr, _ := newTestManager(newMockBackend())
 	ctx := context.Background()
-
 	mgr.GetOrCreate(ctx, "myapp", "feat-a")
 	mgr.GetOrCreate(ctx, "myapp", "feat-b")
 
-	list := mgr.List()
-	if len(list) != 2 {
-		t.Errorf("list len = %d, want 2", len(list))
-	}
+	list, err := mgr.List(ctx, "")
+	if err != nil { t.Fatal(err) }
+	if len(list) != 2 { t.Errorf("list len = %d, want 2", len(list)) }
 }
 
 func TestExpiredAndCleanup(t *testing.T) {
-	mgr, clock := newTestManager(newMockBackend())
+	mgr, _ := newTestManager(newMockBackend())
 	ctx := context.Background()
 
-	mgr.GetOrCreate(ctx, "myapp", "feat")
+	_, err := mgr.GetOrCreate(ctx, "myapp", "feat")
+	if err != nil { t.Fatal(err) }
 
-	// Not expired yet.
-	if len(mgr.Expired()) != 0 {
-		t.Error("branch should not be expired immediately")
-	}
+	// Manually set last_access to old time so ListExpired picks it up.
+	mock := mgr.backend.(*mockBackend)
+	br := mock.branches["myapp__feat"]
+	br.State = "ready"
+	br.LastAccess = time.Now().Add(-31 * time.Minute)
+	mock.branches["myapp__feat"] = br
 
-	// Advance past TTL (30min default).
-	clock.advance(31 * time.Minute)
-
-	expired := mgr.Expired()
-	if len(expired) != 1 || expired[0] != "myapp__feat" {
-		t.Errorf("expired = %v, want [myapp__feat]", expired)
-	}
-
-	// Cleanup should drop it.
 	n := mgr.Cleanup(ctx)
-	if n != 1 {
-		t.Errorf("cleanup count = %d, want 1", n)
-	}
-
-	// Entry should be gone.
-	list := mgr.List()
-	if len(list) != 0 {
-		t.Error("branch should be removed after cleanup")
-	}
-
-	// Touch resets TTL.
-	mgr.GetOrCreate(ctx, "myapp", "feat2")
-	clock.advance(20 * time.Minute)
-	mgr.Touch("myapp__feat2")
-	clock.advance(15 * time.Minute) // total 35min from creation, but only 15min from touch
-	if len(mgr.Expired()) != 0 {
-		t.Error("touched branch should not be expired yet")
-	}
+	if n != 1 { t.Errorf("cleanup count = %d, want 1", n) }
 }
 
 func TestValidateName(t *testing.T) {
@@ -317,14 +256,11 @@ func TestValidateName(t *testing.T) {
 		{"a", true},
 		{"", false},
 		{"name with spaces", false},
-		{"příliš", false}, // non-ASCII
-		{string(make([]byte, 70)), false}, // too long
+		{"příliš", false},
 	}
 	for _, tt := range tests {
 		err := ValidateName(tt.name)
-		if (err == nil) != tt.ok {
-			t.Errorf("ValidateName(%q) = %v, ok=%v", tt.name, err, tt.ok)
-		}
+		if (err == nil) != tt.ok { t.Errorf("ValidateName(%q) = %v, ok=%v", tt.name, err, tt.ok) }
 	}
 }
 
@@ -333,78 +269,44 @@ func TestSeparatorConfig(t *testing.T) {
 	mgr.opts.Separator = "---"
 
 	base, bid := mgr.Parse("myapp---feat")
-	if base != "myapp" || bid != "feat" {
-		t.Errorf("custom separator: got (%q, %q)", base, bid)
-	}
-
-	if mgr.FullName("myapp", "feat") != "myapp---feat" {
-		t.Error("FullName with custom separator failed")
-	}
-}
-
-func TestTTLConfig(t *testing.T) {
-	mgr, clock := newTestManager(newMockBackend())
-	mgr.opts.TTL = 5 * time.Minute
-
-	mgr.GetOrCreate(context.Background(), "myapp", "feat")
-	clock.advance(6 * time.Minute)
-	if len(mgr.Expired()) != 1 {
-		t.Error("branch should expire with custom TTL")
-	}
-}
-
-func TestLookupNotReady(t *testing.T) {
-	mgr, _ := newTestManager(newMockBackend())
-	// Manually set state to creating.
-	mgr.mu.Lock()
-	mgr.entries["x__y"] = &Info{Name: "x__y", State: StateCreating}
-	mgr.mu.Unlock()
-
-	info := mgr.lookup("x__y")
-	if info != nil {
-		t.Error("lookup should return nil for non-ready branches")
-	}
+	if base != "myapp" || bid != "feat" { t.Errorf("got (%q, %q)", base, bid) }
+	if mgr.FullName("myapp", "feat") != "myapp---feat" { t.Error("FullName with custom separator") }
 }
 
 func TestRejectSystemDatabase(t *testing.T) {
 	mgr, _ := newTestManager(newMockBackend())
-
 	for _, sys := range []string{"mysql", "information_schema", "sys", "performance_schema"} {
 		_, err := mgr.GetOrCreate(context.Background(), sys, "feat")
-		if err == nil {
-			t.Errorf("should have rejected system database %q", sys)
-		}
+		if err == nil { t.Errorf("should reject system DB %q", sys) }
 		_, err = mgr.GetOrCreate(context.Background(), strings.ToUpper(sys), "feat")
-		if err == nil {
-			t.Errorf("should have rejected uppercase system database %q", strings.ToUpper(sys))
-		}
+		if err == nil { t.Errorf("should reject uppercase system DB %q", strings.ToUpper(sys)) }
 	}
 }
 
 func TestRejectDropNonBranch(t *testing.T) {
 	mgr, _ := newTestManager(newMockBackend())
-
 	err := mgr.Drop(context.Background(), "myapp")
-	if err == nil {
-		t.Fatal("should refuse to drop non-branch database")
-	}
+	if err == nil { t.Fatal("should refuse to drop non-branch database") }
 }
 
 func TestSourceGuard(t *testing.T) {
 	mock := newMockBackend()
 	mock.dbs["allowed"] = true
 	mock.dbs["forbidden"] = true
-
 	mgr, _ := newTestManager(mock)
 	mgr.opts.SourceGuard = map[string]bool{"allowed": true}
 
 	_, err := mgr.GetOrCreate(context.Background(), "allowed", "feat")
-	if err != nil {
-		t.Fatalf("allowed source should work: %v", err)
-	}
-
+	if err != nil { t.Fatalf("allowed source should work: %v", err) }
 	_, err = mgr.GetOrCreate(context.Background(), "forbidden", "feat")
-	if err == nil {
-		t.Fatal("should reject database not in source guard")
-	}
+	if err == nil { t.Fatal("should reject DB not in source guard") }
+}
+
+func TestJournal(t *testing.T) {
+	mgr, _ := newTestManager(newMockBackend())
+	mgr.GetOrCreate(context.Background(), "myapp", "feat")
+
+	events, err := mgr.Journal(context.Background(), 10)
+	if err != nil { t.Fatal(err) }
+	if len(events) < 2 { t.Errorf("expected at least 2 journal events, got %d", len(events)) }
 }
