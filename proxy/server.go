@@ -115,7 +115,7 @@ func (s *Server) writeHandshakePair(cp *connPair, greetPkt *packet) (string, str
 
 	// Authenticate to MySQL as admin.
 	plugin, salt := parseGreeting(greetPkt)
-	adminResp := buildClientHandshake(capFull, userName, s.cfg.DBPassword, "", plugin, salt)
+	adminResp := buildClientHandshake(capFull, s.cfg.DBUser, s.cfg.DBPassword, "", plugin, salt)
 
 	if err := writePacket(cp.mysql, &packet{seq: 1, data: adminResp}); err != nil {
 		cp.log.WithError(err).Error("Admin handshake write")
