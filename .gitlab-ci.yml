@@ -80,14 +80,16 @@ gh-mirror:
   before_script:
     - apk add --no-cache git
   script:
-    - git config user.email "mylobsterlink@gmail.com"
-    - git config user.name "LobsterLink"
-    - git remote add github https://${GH_USER}:${GH_TOKEN}@github.com/${GH_REPO}.git || true
-    - git checkout -b mirror-branch
-    - rm -f .gitlab-ci.yml docker-compose.yml Dockerfile .dockerignore
-    - git add -A
-    - git commit -m "mirror: strip local deploy files" || true
-    - git push github mirror-branch:main --force
+    - |
+      set -e
+      git config user.email "mylobsterlink@gmail.com"
+      git config user.name "LobsterLink"
+      git checkout -b mirror-branch
+      rm -f .gitlab-ci.yml docker-compose.yml Dockerfile .dockerignore
+      git add -A
+      git diff --staged --quiet || git commit -m "mirror: strip local deploy files [ci skip]"
+      git push "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" mirror-branch:main --force
+      echo "Mirror done"
   only:
     - main
   when: on_success
