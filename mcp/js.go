@@ -76,11 +76,54 @@ function renderDetail(br,divergence){
   h+='<div class="grid grid-cols-3 gap-2"><div class="text-center text-xs"><div class="text-lg font-bold" style="color:var(--acc)">'+(br.table_count||0)+'</div><div class="text-[10px] text-slate-500">tables</div></div><div class="text-center text-xs"><div class="text-lg font-bold" style="color:var(--green)">'+s(br.size_bytes)+'</div><div class="text-[10px] text-slate-500">size</div></div><div class="text-center text-xs"><div class="text-lg font-bold" style="color:var(--amber)">'+ago(br.last_access)+'</div><div class="text-[10px] text-slate-500">last access</div></div></div>';
   h+='<div class="mt-3 text-xs flex items-center gap-1.5"><i class="lucide" data-lucide="hourglass" style="width:14px;height:14px;opacity:.5"></i><span class="countdown '+(t.cls==='danger'?'danger':t.cls==='warning'?'warning':'')+'">Expires in '+t.text+'</span></div>';
   if(divergence){
-    h+='<div class="mt-3 p-2 rounded-lg text-xs" style="background:rgba(255,255,255,.02)"><span class="font-medium">vs '+divergence.source_db+'</span> ';
-    h+=divergence.schema_match?'<span style="color:var(--green)">schema match</span>':'<span style="color:var(--red)">schema differs</span>';
-    if(divergence.tables_added&&divergence.tables_added.length)h+=' \u00b7 <span style="color:var(--green)">+'+divergence.tables_added.join(', ')+'</span>';
-    if(divergence.tables_dropped&&divergence.tables_dropped.length)h+=' \u00b7 <span style="color:var(--red)">-'+divergence.tables_dropped.join(', ')+'</span>';
-    if(divergence.row_diffs&&divergence.row_diffs.length)h+=' \u00b7 rows: '+divergence.row_diffs.map(function(d){return d.table+' '+(d.delta>0?'+':'')+d.delta}).join(', ');else h+=' \u00b7 rows match';
+    h+='<div class="mt-3 rounded-lg" style="background:rgba(255,255,255,.02);overflow:hidden">';
+    // Schema status header
+    h+='<div class="flex items-center justify-between px-3 py-2" style="background:'+(divergence.schema_match?'rgba(34,197,94,.06)':'rgba(239,68,68,.06)')+'">';
+    h+='<span class="text-xs font-semibold">Schema</span>';
+    h+='<span class="text-xs font-medium" style="color:'+(divergence.schema_match?'var(--green)':'var(--red)')+'">'+(divergence.schema_match?'match':'differs')+'</span>';
+    h+='</div>';
+    // Changes
+    var hasAdds=divergence.tables_added&&divergence.tables_added.length;
+    var hasDrops=divergence.tables_dropped&&divergence.tables_dropped.length;
+    if(hasAdds||hasDrops){
+      h+='<div class="px-3 py-2 space-y-1.5">';
+      if(hasAdds){
+        h+='<div><div class="text-[10px] text-slate-500 uppercase tracking-wider mb-1">Added ('+divergence.tables_added.length+')</div>';
+        h+='<div class="flex flex-wrap gap-1">'+divergence.tables_added.map(function(t){return'<span class="text-[11px] px-2 py-0.5 rounded font-mono" style="background:rgba(34,197,94,.1);color:#4ade80">+ '+t+'</span>'}).join('')+'</div></div>';
+      }
+      if(hasDrops){
+        h+='<div><div class="text-[10px] text-slate-500 uppercase tracking-wider mb-1">Dropped ('+divergence.tables_dropped.length+')</div>';
+        h+='<div class="flex flex-wrap gap-1">'+divergence.tables_dropped.map(function(t){return'<span class="text-[11px] px-2 py-0.5 rounded font-mono" style="background:rgba(239,68,68,.1);color:#f87171">- '+t+'</span>'}).join('')+'</div></div>';
+      }
+      h+='</div>';
+    }
+    // Rows + Size comparison
+    var brR=divergence.branch_rows||0,srcR=divergence.source_rows||0;
+    var brS=divergence.branch_size_bytes||0,srcS=divergence.source_size_bytes||0;
+    h+='<div class="grid grid-cols-2 gap-0" style="border-top:1px solid rgba(255,255,255,.04)">';
+    // Rows
+    h+='<div class="px-3 py-2"><div class="text-[10px] text-slate-500 uppercase tracking-wider mb-0.5">Row count</div>';
+    if(brR===srcR){
+      h+='<span class="text-xs" style="color:var(--green)">'+brR+' rows</span>';
+    }else{
+      h+='<div class="text-xs"><span style="color:var(--acc)">'+brR+'</span><span class="text-slate-600"> vs </span><span style="color:var(--muted)">'+srcR+'</span></div>';
+    }
+    h+='</div>';
+    // Size
+    h+='<div class="px-3 py-2"><div class="text-[10px] text-slate-500 uppercase tracking-wider mb-0.5">Size</div>';
+    h+='<div class="text-xs"><span style="color:var(--acc)">'+s(brS)+'</span><span class="text-slate-600"> vs </span><span style="color:var(--muted)">'+s(srcS)+'</span></div>';
+    h+='</div></div>';
+    // Row-level diffs
+    if(divergence.row_diffs&&divergence.row_diffs.length){
+      h+='<div class="px-3 py-2" style="border-top:1px solid rgba(255,255,255,.04)">';
+      h+='<div class="text-[10px] text-slate-500 uppercase tracking-wider mb-1">Row changes</div>';
+      divergence.row_diffs.forEach(function(d){
+        var c=d.delta>0?'#4ade80':d.delta<0?'#f87171':'#94a3b8';
+        var sign=d.delta>0?'+':'';
+        h+='<div class="text-[11px] flex justify-between"><span class="font-mono">'+d.table+'</span><span style="color:'+c+'">'+sign+d.delta+'</span></div>';
+      });
+      h+='</div>';
+    }
     h+='</div>';
   }
   if(br.clone_error)h+='<div class="mt-2 text-xs text-red-400" style="background:rgba(239,68,68,.08);padding:6px;border-radius:6px">'+br.clone_error+'</div>';
