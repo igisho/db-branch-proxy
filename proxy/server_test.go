@@ -1,13 +1,14 @@
 package proxy
 
 import (
+	"encoding/binary"
 	"testing"
 )
 
 func TestExtractHandshakeDB_noDB(t *testing.T) {
-	// Build minimal handshake: 4(header) + 4(caps) + 4(maxPkt) + 1(charset) + 23(filler) + user\0 + authLen
+	// Build minimal protocol 41 handshake response without CONNECT_WITH_DB.
 	var buf []byte
-	buf = append(buf, 0xa2, 0x05, 0x00, 0x00) // caps
+	buf = appendCaps(buf, clientProtocol41|clientSecureConnection)
 	buf = append(buf, 0xff, 0xff, 0xff, 0x00) // maxPkt
 	buf = append(buf, 45)                      // charset
 	buf = append(buf, make([]byte, 23)...)     // filler
@@ -28,7 +29,7 @@ func TestExtractHandshakeDB_noDB(t *testing.T) {
 
 func TestExtractHandshakeDB_withDB(t *testing.T) {
 	var buf []byte
-	buf = append(buf, 0xa2, 0x05, 0x00, 0x00)
+	buf = appendCaps(buf, clientProtocol41|clientSecureConnection|clientConnectWithDB)
 	buf = append(buf, 0xff, 0xff, 0xff, 0x00)
 	buf = append(buf, 45)
 	buf = append(buf, make([]byte, 23)...)
@@ -48,16 +49,16 @@ func TestExtractHandshakeDB_withDB(t *testing.T) {
 
 func TestExtractHandshakeDB_withPlugin(t *testing.T) {
 	var buf []byte
-	buf = append(buf, 0xa2, 0x0d, 0x00, 0x00)
+	buf = appendCaps(buf, clientProtocol41|clientSecureConnection|clientConnectWithDB|clientPluginAuth)
 	buf = append(buf, 0xff, 0xff, 0xff, 0x00)
 	buf = append(buf, 45)
 	buf = append(buf, make([]byte, 23)...)
 	buf = append(buf, []byte("root")...)
 	buf = append(buf, 0)
 	buf = append(buf, 0) // authLen=0
-	buf = append(buf, []byte("caching_sha2_password")...)
-	buf = append(buf, 0)
 	buf = append(buf, []byte("testdb")...)
+	buf = append(buf, 0)
+	buf = append(buf, []byte("caching_sha2_password")...)
 	buf = append(buf, 0)
 
 	raw := make([]byte, 4)
@@ -68,6 +69,42 @@ func TestExtractHandshakeDB_withPlugin(t *testing.T) {
 	}
 	if db != "testdb" {
 		t.Errorf("expected testdb, got %q", db)
+	}
+}
+
+func TestExtractHandshakeDB_lenEncAuth(t *testing.T) {
+	var buf []byte
+	buf = appendCaps(buf, clientProtocol41|clientConnectWithDB|clientPluginAuthLenencClientData)
+	buf = append(buf, 0xff, 0xff, 0xff, 0x00)
+	buf = append(buf, 45)
+	buf = append(buf, make([]byte, 23)...)
+	buf = append(buf, []byte("root")...)
+	buf = append(buf, 0)
+	buf = append(buf, 3) // lenenc auth length
+	buf = append(buf, 1, 2, 3)
+	buf = append(buf, []byte("branchdb")...)
+	buf = append(buf, 0)
+
+	raw := make([]byte, 4)
+	raw = append(raw, buf...)
+	user, db := extractHandshakeDB(raw)
+	if user != "root" || db != "branchdb" {
+		t.Fatalf("got user=%q db=%q", user, db)
+	}
+}
+
+func TestExtractHandshakeDB_sslRequest(t *testing.T) {
+	var buf []byte
+	buf = appendCaps(buf, clientProtocol41|clientSSL)
+	buf = append(buf, 0xff, 0xff, 0xff, 0x00)
+	buf = append(buf, 45)
+	buf = append(buf, make([]byte, 23)...)
+
+	raw := make([]byte, 4)
+	raw = append(raw, buf...)
+	user, db := extractHandshakeDB(raw)
+	if user != "" || db != "" {
+		t.Fatalf("expected empty SSL request parse, got user=%q db=%q", user, db)
 	}
 }
 
@@ -113,4 +150,12 @@ func TestReadMySQLPacket(t *testing.T) {
 	if int(header[0])|int(header[1])<<8|int(header[2])<<16 != 5 {
 		t.Error("length decode broken")
 	}
+}
+
+const clientProtocol41 = 0x00000200
+
+func appendCaps(buf []byte, caps uint32) []byte {
+	b := make([]byte, 4)
+	binary.LittleEndian.PutUint32(b, caps)
+	return append(buf, b...)
 }
