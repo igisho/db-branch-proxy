@@ -42,6 +42,11 @@ type Options struct {
 	DropTimeout     time.Duration
 	WaitPoll        time.Duration
 	Now             func() time.Time // injectable clock for tests
+
+	// SourceGuard is a set of database names that are allowed as clone sources.
+	// If empty, all non-system databases are allowed.
+	// If set, only databases in this set can be cloned.
+	SourceGuard map[string]bool
 }
 
 // Manager orchestrates branch lifecycle.
@@ -103,7 +108,15 @@ func (m *Manager) FullName(base, branchID string) string {
 }
 
 // GetOrCreate ensures the branch exists, cloning from base on first access.
+// Rejects system databases (mysql, sys, etc.) and base databases not in
+// the configured SourceGuard (if set).
 func (m *Manager) GetOrCreate(ctx context.Context, base, branchID string) (*Info, error) {
+	if backend.IsSystemDatabase(base) {
+		return nil, fmt.Errorf("refusing to clone system database %q", base)
+	}
+	if len(m.opts.SourceGuard) > 0 && !m.opts.SourceGuard[base] {
+		return nil, fmt.Errorf("base database %q is not in the allowed source list", base)
+	}
 	name := m.FullName(base, branchID)
 
 	// Fast path.
@@ -238,7 +251,14 @@ func (m *Manager) List() []Info {
 }
 
 // Drop removes a branch database and its tracking entry.
+// Refuses to drop databases that are not branches (no separator suffix).
 func (m *Manager) Drop(ctx context.Context, name string) error {
+	if !m.IsBranch(name) {
+		return fmt.Errorf("refusing to drop non-branch database %q (missing separator)", name)
+	}
+	if backend.IsSystemDatabase(name) {
+		return fmt.Errorf("refusing to drop system database %q", name)
+	}
 	m.mu.Lock()
 	_, ok := m.entries[name]
 	if ok {

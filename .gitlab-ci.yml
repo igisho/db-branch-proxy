@@ -54,6 +54,7 @@ deploy:
       -e DB_BRANCH_DB_PORT=$DB_PORT
       -e DB_BRANCH_DB_USER=$DB_USER
       -e DB_BRANCH_DB_PASSWORD=$DB_PASSWORD
+      -e DB_BRANCH_SOURCE_GUARD=${DB_SOURCE_GUARD:-align-test}
       -e DB_BRANCH_TTL="30m"
       -e DB_BRANCH_LOG_LEVEL="info"
       -e HOST_OS="Unraid"

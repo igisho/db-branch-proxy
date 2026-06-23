@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,14 +20,26 @@ func main() {
 	cfg := config.Load()
 	cfg.SetupLogging()
 
+	// Build source guard from env.
+	var sourceGuard map[string]bool
+	if raw := os.Getenv("DB_BRANCH_SOURCE_GUARD"); raw != "" {
+		sourceGuard = make(map[string]bool)
+		for _, db := range strings.Split(raw, ",") {
+			db = strings.TrimSpace(db)
+			if db != "" {
+				sourceGuard[db] = true
+			}
+		}
+	}
+
 	logrus.WithFields(logrus.Fields{
-		"proxy_port": cfg.ProxyPort,
-		"mcp_port":   cfg.MCPPort,
-		"db_addr":    cfg.DBAddr(),
-		"ttl":        cfg.TTL.String(),
+		"proxy_port":   cfg.ProxyPort,
+		"mcp_port":     cfg.MCPPort,
+		"db_addr":      cfg.DBAddr(),
+		"ttl":          cfg.TTL.String(),
+		"source_guard": mapKeys(sourceGuard),
 	}).Info("DB Branch Proxy starting")
 
-	// 1. Connect to MySQL.
 	db, err := backend.NewMySQL(backend.ConnectionConfig{
 		DSN:     cfg.DSN(),
 		Timeout: cfg.ConnTimeout.String(),
@@ -35,14 +48,13 @@ func main() {
 		logrus.WithError(err).Fatal("Failed to connect to database")
 	}
 	defer db.Close()
-	logrus.Info("Connected to database")
 
-	// 2. Branch manager with TTL cleanup.
 	branches := branch.New(db, branch.Options{
 		Separator:    cfg.Separator,
 		TTL:          cfg.TTL,
 		CloneTimeout: cfg.CloneTimeout,
 		DropTimeout:  30 * time.Second,
+		SourceGuard:  sourceGuard,
 	})
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -50,14 +62,12 @@ func main() {
 
 	go branches.CleanupLoop(ctx, cfg.CleanupEvery)
 
-	// 3. MCP server.
 	go func() {
 		if err := mcp.Start(cfg, branches); err != nil {
 			logrus.WithError(err).Error("MCP server stopped")
 		}
 	}()
 
-	// 4. Proxy server (blocks).
 	srv, err := proxy.Start(cfg, branches)
 	if err != nil {
 		logrus.WithError(err).Fatal("Proxy failed to start")
@@ -74,4 +84,15 @@ func main() {
 	}
 
 	logrus.Info("Shutdown complete")
+}
+
+func mapKeys(m map[string]bool) []string {
+	if m == nil {
+		return nil
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
 }

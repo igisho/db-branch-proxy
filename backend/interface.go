@@ -5,6 +5,7 @@ package backend
 import (
 	"context"
 	"fmt"
+	"strings"
 )
 
 // Backend defines the set of database operations needed by the proxy.
@@ -21,6 +22,19 @@ type Backend interface {
 type ConnectionConfig struct {
 	DSN     string
 	Timeout string // duration string, e.g. "10s"
+}
+
+// SystemDatabases are databases that must never be cloned or dropped.
+var SystemDatabases = map[string]bool{
+	"information_schema": true,
+	"mysql":              true,
+	"performance_schema": true,
+	"sys":                true,
+}
+
+// IsSystemDatabase reports whether a database name is a reserved system database.
+func IsSystemDatabase(name string) bool {
+	return SystemDatabases[strings.ToLower(name)]
 }
 
 // sanitizeIdent removes dangerous characters from database/table identifiers.

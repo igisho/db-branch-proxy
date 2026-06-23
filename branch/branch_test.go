@@ -3,6 +3,7 @@ package branch
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -362,5 +363,48 @@ func TestLookupNotReady(t *testing.T) {
 	info := mgr.lookup("x__y")
 	if info != nil {
 		t.Error("lookup should return nil for non-ready branches")
+	}
+}
+
+func TestRejectSystemDatabase(t *testing.T) {
+	mgr, _ := newTestManager(newMockBackend())
+
+	for _, sys := range []string{"mysql", "information_schema", "sys", "performance_schema"} {
+		_, err := mgr.GetOrCreate(context.Background(), sys, "feat")
+		if err == nil {
+			t.Errorf("should have rejected system database %q", sys)
+		}
+		_, err = mgr.GetOrCreate(context.Background(), strings.ToUpper(sys), "feat")
+		if err == nil {
+			t.Errorf("should have rejected uppercase system database %q", strings.ToUpper(sys))
+		}
+	}
+}
+
+func TestRejectDropNonBranch(t *testing.T) {
+	mgr, _ := newTestManager(newMockBackend())
+
+	err := mgr.Drop(context.Background(), "myapp")
+	if err == nil {
+		t.Fatal("should refuse to drop non-branch database")
+	}
+}
+
+func TestSourceGuard(t *testing.T) {
+	mock := newMockBackend()
+	mock.dbs["allowed"] = true
+	mock.dbs["forbidden"] = true
+
+	mgr, _ := newTestManager(mock)
+	mgr.opts.SourceGuard = map[string]bool{"allowed": true}
+
+	_, err := mgr.GetOrCreate(context.Background(), "allowed", "feat")
+	if err != nil {
+		t.Fatalf("allowed source should work: %v", err)
+	}
+
+	_, err = mgr.GetOrCreate(context.Background(), "forbidden", "feat")
+	if err == nil {
+		t.Fatal("should reject database not in source guard")
 	}
 }

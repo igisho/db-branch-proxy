@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -60,7 +61,12 @@ func (m *MySQLManager) CreateDatabase(ctx context.Context, name string) error {
 	return nil
 }
 
+// DropDatabase removes a database and all its data. Irreversible.
+// Hard-rejects system databases as a safety belt.
 func (m *MySQLManager) DropDatabase(ctx context.Context, name string) error {
+	if IsSystemDatabase(name) {
+		return fmt.Errorf("SAFETY: refusing to drop system database %q", name)
+	}
 	_, err := m.db.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS %s", quoteDB(name)))
 	if err != nil {
 		return fmt.Errorf("drop %s: %w", name, err)
@@ -69,9 +75,18 @@ func (m *MySQLManager) DropDatabase(ctx context.Context, name string) error {
 	return nil
 }
 
-// CloneDatabase copies all tables and data from sourceDB to targetDB using
-// CREATE TABLE ... LIKE + INSERT ... SELECT for each table.
+// CloneDatabase copies all tables and data from sourceDB to targetDB.
+// Hard-rejects system databases as clone sources.
 func (m *MySQLManager) CloneDatabase(ctx context.Context, sourceDB, targetDB string) error {
+	if IsSystemDatabase(sourceDB) {
+		return fmt.Errorf("SAFETY: refusing to clone from system database %q", sourceDB)
+	}
+	if IsSystemDatabase(targetDB) {
+		return fmt.Errorf("SAFETY: refusing to clone into system database %q", targetDB)
+	}
+	if strings.EqualFold(sourceDB, targetDB) {
+		return fmt.Errorf("SAFETY: source and target are the same database %q", sourceDB)
+	}
 	log := logrus.WithFields(logrus.Fields{"source": sourceDB, "target": targetDB})
 
 	if err := m.CreateDatabase(ctx, targetDB); err != nil {

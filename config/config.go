@@ -28,6 +28,7 @@ type Config struct {
 	ReadTimeout  time.Duration
 	WriteTimeout time.Duration
 	KeepAlive    time.Duration
+	SourceGuard  []string // whitelisted base databases for cloning
 }
 
 // DefaultConfig returns sensible defaults.
