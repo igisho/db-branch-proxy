@@ -108,6 +108,32 @@ func TestExtractHandshakeDB_sslRequest(t *testing.T) {
 	}
 }
 
+func TestIsSSLRequest(t *testing.T) {
+	var buf []byte
+	buf = appendCaps(buf, clientProtocol41|clientSSL)
+	buf = append(buf, 0xff, 0xff, 0xff, 0x00)
+	buf = append(buf, 45)
+	buf = append(buf, make([]byte, 23)...)
+	raw := make([]byte, 4)
+	raw = append(raw, buf...)
+	if !isSSLRequest(raw) {
+		t.Fatal("expected SSL request")
+	}
+
+	buf = nil
+	buf = appendCaps(buf, clientProtocol41|clientSecureConnection|clientConnectWithDB)
+	buf = append(buf, 0xff, 0xff, 0xff, 0x00)
+	buf = append(buf, 45)
+	buf = append(buf, make([]byte, 23)...)
+	buf = append(buf, []byte("user")...)
+	buf = append(buf, 0, 0)
+	raw = make([]byte, 4)
+	raw = append(raw, buf...)
+	if isSSLRequest(raw) {
+		t.Fatal("expected non-SSL handshake response")
+	}
+}
+
 func TestExtractUseFromPacket(t *testing.T) {
 	use := append([]byte{0x03}, []byte("USE vikunja__staging")...)
 	pkt := make([]byte, 4+len(use))
@@ -151,8 +177,6 @@ func TestReadMySQLPacket(t *testing.T) {
 		t.Error("length decode broken")
 	}
 }
-
-const clientProtocol41 = 0x00000200
 
 func appendCaps(buf []byte, caps uint32) []byte {
 	b := make([]byte, 4)

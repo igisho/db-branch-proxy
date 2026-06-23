@@ -2,11 +2,19 @@ package proxy
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"io"
 	"net"
 	"strings"
+	"sync"
+	"time"
 
 	"gitlab.showcheeks.sk/lobster.link/db-branch-proxy/branch"
 	"gitlab.showcheeks.sk/lobster.link/db-branch-proxy/config"
@@ -50,29 +58,51 @@ func (s *Server) handle(client net.Conn) {
 	defer client.Close()
 	log := logrus.WithField("client", client.RemoteAddr().String())
 
-	mysql, err := net.DialTimeout("tcp", s.cfg.DBAddr(), s.cfg.ConnTimeout)
+	backendConn, err := net.DialTimeout("tcp", s.cfg.DBAddr(), s.cfg.ConnTimeout)
 	if err != nil {
 		log.WithError(err).Error("Backend connection failed")
 		return
 	}
-	defer mysql.Close()
+	defer backendConn.Close()
+
+	clientConn := client
+	mysqlConn := backendConn
 
 	// ---- Phase 1: Read MySQL greeting, forward to client ----
-	greet, err := readMySQLPacket(mysql)
+	greet, err := readMySQLPacket(mysqlConn)
 	if err != nil {
 		log.WithError(err).Error("Read greeting")
 		return
 	}
-	greet = stripClientSSLFromGreeting(greet)
-	if _, err := client.Write(greet); err != nil {
+	if _, err := clientConn.Write(greet); err != nil {
 		return
 	}
 
-	// ---- Phase 2: Read client handshake, extract branch db ----
-	hs, err := readMySQLPacket(client)
+	// ---- Phase 2: Read client handshake (or SSLRequest), extract branch db ----
+	hs, err := readMySQLPacket(clientConn)
 	if err != nil {
 		log.WithError(err).Error("Read handshake")
 		return
+	}
+	if isSSLRequest(hs) {
+		if _, err := mysqlConn.Write(hs); err != nil {
+			log.WithError(err).Error("Forward SSL request")
+			return
+		}
+
+		clientTLS, mysqlTLS, err := startTLS(clientConn, mysqlConn, s.cfg.DBHost)
+		if err != nil {
+			log.WithError(err).Error("TLS handshake failed")
+			return
+		}
+		clientConn = clientTLS
+		mysqlConn = mysqlTLS
+
+		hs, err = readMySQLPacket(clientConn)
+		if err != nil {
+			log.WithError(err).Error("Read post-TLS handshake")
+			return
+		}
 	}
 	userName, dbName := extractHandshakeDB(hs)
 	log = log.WithField("db", dbName).WithField("user", userName)
@@ -84,7 +114,7 @@ func (s *Server) handle(client net.Conn) {
 		info, err := s.bm.GetOrCreate(context.Background(), base, bid)
 		if err != nil {
 			log.WithError(err).Error("Branch create failed")
-			writeMySQLError(client, 2, 1049, "Failed to create branch database")
+			writeMySQLError(clientConn, 2, 1049, "Failed to create branch database")
 			return
 		}
 		log.WithFields(logrus.Fields{"tables": info.TableCount, "size": info.SizeBytes}).Info("Branch ready")
@@ -99,7 +129,7 @@ func (s *Server) handle(client net.Conn) {
 	}
 
 	// ---- Phase 4: Forward handshake to MySQL ----
-	if _, err := mysql.Write(hs); err != nil {
+	if _, err := mysqlConn.Write(hs); err != nil {
 		return
 	}
 
@@ -115,7 +145,7 @@ func (s *Server) handle(client net.Conn) {
 	// already sets the database. We skip this.
 
 	// ---- Phase 7: Bidirectional proxy ----
-	s.proxy(client, mysql)
+	s.proxy(clientConn, mysqlConn)
 	log.Info("Disconnected")
 }
 
@@ -253,40 +283,83 @@ func readNullTerm(data []byte) (string, int) {
 }
 
 const (
-	clientConnectWithDB             = 0x00000008
-	clientSSL                       = 0x00000800
-	clientPluginAuth                = 0x00080000
-	clientConnectAttrs              = 0x00100000
+	clientConnectWithDB              = 0x00000008
+	clientProtocol41                 = 0x00000200
+	clientSSL                        = 0x00000800
+	clientPluginAuth                 = 0x00080000
+	clientConnectAttrs               = 0x00100000
 	clientPluginAuthLenencClientData = 0x00200000
-	clientSecureConnection          = 0x00008000
+	clientSecureConnection           = 0x00008000
 )
 
-func stripClientSSLFromGreeting(raw []byte) []byte {
-	if len(raw) < 4+1+2+4+8+1+2 {
-		return raw
+func isSSLRequest(raw []byte) bool {
+	if len(raw) != 36 {
+		return false
 	}
-	pl := append([]byte(nil), raw[4:]...)
-	pos := 0
-	pos++ // protocol version
-	for pos < len(pl) && pl[pos] != 0 {
-		pos++
+	pl := raw[4:]
+	caps := binary.LittleEndian.Uint32(pl[:4])
+	return caps&clientProtocol41 != 0 && caps&clientSSL != 0
+}
+
+var tlsConfigOnce struct {
+	sync.Once
+	cfg *tls.Config
+	err error
+}
+
+func startTLS(clientConn, backendConn net.Conn, serverName string) (net.Conn, net.Conn, error) {
+	serverTLSCfg, err := proxyTLSConfig()
+	if err != nil {
+		return nil, nil, err
 	}
-	if pos+1+4+8+1+2 > len(pl) {
-		return raw
+	clientTLS := tls.Server(clientConn, serverTLSCfg)
+	backendTLS := tls.Client(backendConn, &tls.Config{ServerName: serverName, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
+
+	errc := make(chan error, 2)
+	go func() { errc <- clientTLS.Handshake() }()
+	go func() { errc <- backendTLS.Handshake() }()
+	for i := 0; i < 2; i++ {
+		if err := <-errc; err != nil {
+			clientTLS.Close()
+			backendTLS.Close()
+			return nil, nil, err
+		}
 	}
-	pos++ // server version NUL
-	pos += 4 + 8 + 1
-	lower := binary.LittleEndian.Uint16(pl[pos : pos+2])
-	lower &^= uint16(clientSSL)
-	binary.LittleEndian.PutUint16(pl[pos:pos+2], lower)
-	if pos+2+1+2+2 > len(pl) {
-		return append(raw[:4], pl...)
+	return clientTLS, backendTLS, nil
+}
+
+func proxyTLSConfig() (*tls.Config, error) {
+	tlsConfigOnce.Do(func() {
+		cert, err := generateSelfSignedCert()
+		if err != nil {
+			tlsConfigOnce.err = err
+			return
+		}
+		tlsConfigOnce.cfg = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	})
+	return tlsConfigOnce.cfg, tlsConfigOnce.err
+}
+
+func generateSelfSignedCert() (tls.Certificate, error) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return tls.Certificate{}, err
 	}
-	upperPos := pos + 2 + 1 + 2
-	upper := binary.LittleEndian.Uint16(pl[upperPos : upperPos+2])
-	upper &^= uint16(clientSSL >> 16)
-	binary.LittleEndian.PutUint16(pl[upperPos:upperPos+2], upper)
-	return append(raw[:4], pl...)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(365 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"localhost", "dbproxy.showcheeks.sk"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(priv)})
+	return tls.X509KeyPair(certPEM, keyPEM)
 }
 
 func skipAuthResponse(pl []byte, pos int, caps uint32) (int, bool) {
