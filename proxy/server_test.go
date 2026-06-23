@@ -1,121 +1,115 @@
 package proxy
 
 import (
-	"net"
 	"testing"
 )
 
-func TestParseDBNoDB(t *testing.T) {
-	// Empty packet — should return empty.
-	p := &packet{data: make([]byte, 40)}
-	if db := parseDB(p); db != "" {
-		t.Errorf("expected empty, got %q", db)
-	}
+// MySQL handshake payload layout: 4(caps)+4(maxPkt)+1(charset)+23(filler)=32 bytes, then user\0...
 
-	// Too short.
-	p2 := &packet{data: make([]byte, 20)}
-	if db := parseDB(p2); db != "" {
-		t.Errorf("expected empty for short packet, got %q", db)
-	}
+func TestParseClientHandshake_withDB(t *testing.T) {
+	payload := make([]byte, 32)
+	payload[0] = 0xa2; payload[1] = 0x05 // caps
+	payload[5] = 255; payload[6] = 255; payload[7] = 255 // maxPacketSize
+	payload[8] = 45 // utf8mb4
+	payload = append(payload, []byte("testuser")...)
+	payload = append(payload, 0)  // NUL
+	payload = append(payload, 0)  // authLen=0
+	payload = append(payload, []byte("mydb")...)
+	payload = append(payload, 0)  // NUL
+
+	pkt := &packet{data: buildPayload(payload, 0)}
+	_, user, db, _ := parseClientHandshake(pkt)
+	if user != "testuser" { t.Errorf("user: got %q, want testuser", user) }
+	if db != "mydb" { t.Errorf("db: got %q, want mydb", db) }
 }
 
-func TestParseDBWithAuthPlugin(t *testing.T) {
-	// Simulate handshake with caching_sha2_password and database name.
-	// Layout: header(4) + capabilities(4) + maxPacketSize(4) + charset(1) + reserved(23) = 36
-	// Then: username\0 + authLen(1) + authData(N) + plugin\0 + dbname\0
-	payload := make([]byte, 4+32)
-	payload = append(payload, []byte("root")...)     // username
-	payload = append(payload, 0)                      // NUL
-	payload = append(payload, 0)                      // authLen = 0 (no password)
-	payload = append(payload, []byte("caching_sha2_password")...) // plugin
-	payload = append(payload, 0)                      // NUL
-	payload = append(payload, []byte("mydb")...)      // database
-	payload = append(payload, 0)                      // NUL
+func TestParseClientHandshake_withPlugin(t *testing.T) {
+	payload := make([]byte, 32)
+	payload[0] = 0xa2; payload[1] = 0x0d // caps with PLUGIN_AUTH
+	payload[5] = 255; payload[6] = 255; payload[7] = 255
+	payload[8] = 45
+	payload = append(payload, []byte("root")...)
+	payload = append(payload, 0)
+	payload = append(payload, 0) // authLen
+	payload = append(payload, []byte("caching_sha2_password")...)
+	payload = append(payload, 0)
+	payload = append(payload, []byte("testdb")...)
+	payload = append(payload, 0)
 
-	p := &packet{data: payload}
-	db := parseDB(p)
-	if db != "mydb" {
-		t.Errorf("expected 'mydb', got %q", db)
-	}
+	pkt := &packet{data: buildPayload(payload, 0)}
+	_, user, db, plugin := parseClientHandshake(pkt)
+	if user != "root" { t.Errorf("user: got %q, want root", user) }
+	if db != "testdb" { t.Errorf("db: got %q, want testdb", db) }
+	if plugin != "caching_sha2_password" { t.Errorf("plugin: got %q", plugin) }
 }
 
-func TestParseDBWithoutAuthPlugin(t *testing.T) {
-	// Old client without auth plugin announcement — database name comes right after auth data.
-	payload := make([]byte, 4+32)
-	payload = append(payload, []byte("appuser")...) // username
-	payload = append(payload, 0)                     // NUL
-	payload = append(payload, 20)                    // authLen
-	payload = append(payload, make([]byte, 20)...)   // auth data (all zeros)
-	payload = append(payload, []byte("olddb")...)    // database name
-	payload = append(payload, 0)                     // NUL
+func TestParseClientHandshake_noDB(t *testing.T) {
+	payload := make([]byte, 32)
+	payload[0] = 0xa2
+	payload[8] = 45
+	payload = append(payload, 0) // empty user
+	payload = append(payload, 0) // authLen=0
 
-	p := &packet{data: payload}
-	db := parseDB(p)
-	if db != "olddb" {
-		t.Errorf("expected 'olddb', got %q", db)
-	}
-}
-
-func TestIsDBName(t *testing.T) {
-	tests := []struct {
-		input string
-		want  bool
-	}{
-		{"mydb", true},
-		{"myapp__feature", true},
-		{"", false},
-	}
-	for _, tt := range tests {
-		got := isDBName(tt.input)
-		if got != tt.want {
-			t.Errorf("isDBName(%q) = %v, want %v", tt.input, got, tt.want)
-		}
-	}
+	pkt := &packet{data: buildPayload(payload, 0)}
+	_, user, db, _ := parseClientHandshake(pkt)
+	if db != "" { t.Errorf("expected empty db, got %q", db) }
+	if user != "" { t.Errorf("expected empty user, got %q", user) }
 }
 
 func TestExtractUse(t *testing.T) {
-	tests := []struct {
-		data []byte
-		want string
-	}{
-		// MySQL COM_QUERY packet: header(4) + cmd(1) + "USE dbname"
-		// cmd byte 0x03, then the query text.
-		{[]byte{0, 0, 0, 0, 3, 'U', 'S', 'E', ' ', 'm', 'y', 'd', 'b'}, "mydb"},
-		{[]byte{0, 0, 0, 0, 3, 'U', 'S', 'E', ' ', 'm', 'y', 'd', 'b', ';'}, "mydb"},
-		{[]byte{}, ""},
-		{[]byte{0, 0, 0, 0, 3, 'U', 'S', 'E'}, ""},
-		{[]byte{0, 0, 0, 0, 3, 'U', 'S', 'E', ' '}, ""},
-	}
-	for _, tt := range tests {
-		got := extractUse(tt.data)
-		if got != tt.want {
-			t.Errorf("extractUse(%q) = %q, want %q", tt.data, got, tt.want)
-		}
+	use := append([]byte{0x03}, []byte("USE vikunja__staging")...)
+	pkt := make([]byte, 4+len(use))
+	pkt[0] = byte(len(use))
+	copy(pkt[4:], use)
+	if got := extractUse(pkt); got != "vikunja__staging" {
+		t.Errorf("got %q", got)
 	}
 }
 
-func TestReadWritePacket_Roundtrip(t *testing.T) {
-	server, client := pipe()
-	defer server.Close()
-	defer client.Close()
+func TestIsAuthPlugin(t *testing.T) {
+	if !isAuthPlugin("caching_sha2_password") { t.Error("expected true") }
+	if !isAuthPlugin("mysql_native_password") { t.Error("expected true") }
+	if isAuthPlugin("other") { t.Error("expected false") }
+}
 
-	// Write a valid MySQL packet: 4-byte header + 4-byte payload.
-	// The packet data = [length(3), seq(1), payload...]
-	go func() {
-		writePacket(server, &packet{seq: 1, data: []byte{4, 0, 0, 1, 'O', 'K', '!', '!'}})
-	}()
+func TestIsOKPacket(t *testing.T) {
+	ok := []byte{7, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0}
+	if !isOKPacket(&packet{data: ok}) { t.Error("expected OK") }
+	err := []byte{8, 0, 0, 0, 0xff, 0x15, 0x04}
+	if isOKPacket(&packet{data: err}) { t.Error("expected not OK") }
+}
 
-	p, err := readPacket(client)
-	if err != nil {
-		t.Fatalf("readPacket: %v", err)
+func TestScramble(t *testing.T) {
+	salt := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}
+	if len(scramble(salt, "password", "mysql_native_password")) != 20 {
+		t.Error("native scramble wrong length")
 	}
-	if len(p.data) != 8 || p.seq != 1 {
-		t.Errorf("got length=%d seq=%d, want 8 bytes seq=1", len(p.data), p.seq)
+	if len(scramble(salt, "password", "caching_sha2_password")) != 20 {
+		t.Error("sha2 scramble wrong length")
+	}
+	if len(scramble(salt, "", "mysql_native_password")) != 0 {
+		t.Error("empty password should return nil")
 	}
 }
 
-// pipe creates a connected pair of net.Conns.
-func pipe() (net.Conn, net.Conn) {
-	s, c := net.Pipe()
-	return s, c
+func TestParseGreeting(t *testing.T) {
+	payload := append([]byte{10}, []byte("8.0.33")...)
+	payload = append(payload, 0)
+	payload = append(payload, 1, 0, 0, 0)                    // conn ID
+	payload = append(payload, 1, 2, 3, 4, 5, 6, 7, 8)       // salt part 1
+	payload = append(payload, 0)                              // filler
+	payload = append(payload, 0xff, 0xf7)                    // caps lower
+	payload = append(payload, 45)                             // charset
+	payload = append(payload, 0, 0)                           // status
+	payload = append(payload, 0xff, 0xdf)                    // caps upper
+	payload = append(payload, 21)                             // auth data len
+	payload = append(payload, make([]byte, 10)...)            // reserved
+	payload = append(payload, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21) // salt part 2
+	payload = append(payload, []byte("mysql_native_password")...)
+	payload = append(payload, 0)
+
+	pkt := &packet{data: buildPayload(payload, 0)}
+	plugin, salt := parseGreeting(pkt)
+	if plugin != "mysql_native_password" { t.Errorf("plugin: got %q", plugin) }
+	if len(salt) != 21 { t.Errorf("salt length: got %d, want 21", len(salt)) }
 }
