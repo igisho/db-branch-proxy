@@ -182,17 +182,7 @@ func (m *MySQLBackend) TouchBranch(ctx context.Context, name string) error {
 func (m *MySQLBackend) MarkDropped(ctx context.Context, name string) error {
 	_, err := m.db.ExecContext(ctx,
 		"UPDATE `__db_branch_proxy`.`branches` SET state='dropped', dropped_at=NOW() WHERE name=?", name)
-	if err != nil {
-		return err
-	}
-	// Update stats from latest known values before marking dropped
-	tableCount, _ := m.TableCount(ctx, name)
-	size, _ := m.SizeBytes(ctx, name)
-	if tableCount > 0 || size > 0 {
-		m.db.ExecContext(ctx, "UPDATE `__db_branch_proxy`.`branches` SET table_count=?, size_bytes=? WHERE name=?",
-			tableCount, size, name)
-	}
-	return nil
+	return err
 }
 
 func (m *MySQLBackend) GetBranch(ctx context.Context, name string) (*BranchRow, error) {
@@ -310,14 +300,24 @@ func (m *MySQLBackend) Divergence(ctx context.Context, source, branch string) (*
 	rows, err := m.db.QueryContext(ctx,
 		"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE'", source)
 	if err != nil { return nil, err }
-	for rows.Next() { var t string; rows.Scan(&t); srcTables[t] = true }
-	rows.Close()
+	defer rows.Close()
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil { return nil, err }
+		srcTables[t] = true
+	}
+	if err := rows.Err(); err != nil { return nil, err }
 
 	rows, err = m.db.QueryContext(ctx,
 		"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE'", branch)
 	if err != nil { return nil, err }
-	for rows.Next() { var t string; rows.Scan(&t); brTables[t] = true }
-	rows.Close()
+	defer rows.Close()
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil { return nil, err }
+		brTables[t] = true
+	}
+	if err := rows.Err(); err != nil { return nil, err }
 
 	// Tables added/dropped in branch.
 	for t := range brTables {
@@ -330,13 +330,19 @@ func (m *MySQLBackend) Divergence(ctx context.Context, source, branch string) (*
 		rep.SchemaMatch = false
 	}
 
-	// Row count diffs for common tables.
+	// Row count diffs for common tables (best-effort; errors logged, not fatal).
 	var totalBr, totalSrc int64
 	for t := range srcTables {
 		if !brTables[t] { continue }
 		var brCount, srcCount int64
-		m.db.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM %s", quoteTable(branch, t))).Scan(&brCount)
-		m.db.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM %s", quoteTable(source, t))).Scan(&srcCount)
+		if err := m.db.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM %s", quoteTable(branch, t))).Scan(&brCount); err != nil {
+			logrus.WithError(err).WithField("table", t).Warn("Divergence: branch row count failed")
+			continue
+		}
+		if err := m.db.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM %s", quoteTable(source, t))).Scan(&srcCount); err != nil {
+			logrus.WithError(err).WithField("table", t).Warn("Divergence: source row count failed")
+			continue
+		}
 		totalBr += brCount
 		totalSrc += srcCount
 		if brCount != srcCount {

@@ -263,24 +263,23 @@ func parseDB(p *packet) string {
 }
 
 func isDBName(s string) bool {
-	return len(s) > 0 && !strings.Contains(s, "_client_")
+	return len(s) > 0
 }
 
 // extractUse parses a USE database_name command from a MySQL COM_QUERY packet.
-// Packet layout: header(4) + cmd(1) + "USE {dbname}"
+// Packet layout: header(4) + cmd(1, must be 0x03=COM_QUERY) + "USE {dbname}"
 func extractUse(data []byte) string {
-	if len(data) < 9 {
+	if len(data) < 9 || data[4] != 0x03 {
 		return ""
 	}
-	start := 9
-	end := start
-	for end < len(data) && data[end] != 0 && data[end] != ';' {
-		end++
+	query := string(data[5:])
+	dbName, found := strings.CutPrefix(query, "USE ")
+	if !found {
+		dbName, found = strings.CutPrefix(query, "use ")
 	}
-	if end > start {
-		return string(data[start:end])
-	}
-	return ""
+	if !found { return "" }
+	dbName = strings.TrimSuffix(dbName, ";")
+	return strings.TrimSpace(dbName)
 }
 
 func (s *Server) setKeepAlive(conn net.Conn) {
