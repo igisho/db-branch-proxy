@@ -16,6 +16,6 @@ RUN apk add --no-cache ca-certificates tzdata mysql-client
 
 COPY --from=builder /db-branch-proxy /usr/local/bin/db-branch-proxy
 
-EXPOSE 3308 9080
+EXPOSE 5009 9081
 
 ENTRYPOINT ["db-branch-proxy"]

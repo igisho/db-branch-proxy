@@ -3,21 +3,27 @@ services:
     build: .
     container_name: db-branch-proxy
     ports:
-      - "3308:3308"   # MySQL proxy
-      - "9080:9080"   # MCP HTTP endpoint
+      - "5009:5009"   # MySQL proxy
+      - "9081:9081"   # MCP + API + Dashboard
     environment:
       # Database connection to the real MySQL server
-      DB_BRANCH_DB_HOST: "192.168.1.190"
-      DB_BRANCH_DB_PORT: "3306"
-      DB_BRANCH_DB_USER: "root"
-      DB_BRANCH_DB_PASSWORD: "your-password-here"
+      DB_HOST: "192.168.1.190"
+      DB_PORT: "3306"
+      DB_USER: "root"
+      DB_PASSWORD: "your-password-here"
 
-      # Proxy and branching settings
-      DB_BRANCH_PROXY_PORT: "3308"
-      DB_BRANCH_MCP_PORT: "9080"
+      # Proxy settings
+      PROXY_PORT: "5009"
+      MCP_PORT: "9081"
+
+      # Branching settings
       DB_BRANCH_SEPARATOR: "__"
       DB_BRANCH_TTL: "30m"
       DB_BRANCH_CLEANUP_INTERVAL: "5m"
       DB_BRANCH_CLONE_TIMEOUT: "5m"
-      DB_BRANCH_LOG_LEVEL: "info"
+
+      # Source guard (allowlist: only these DBs can be cloned)
+      DB_BRANCH_SOURCE_GUARD: "align-test,myapp-staging"
+
+      LOG_LEVEL: "info"
     restart: unless-stopped
