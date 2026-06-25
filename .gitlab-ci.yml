@@ -3,7 +3,6 @@ image: golang:1.24-alpine
 stages:
   - test
   - deploy
-  - mirror
 
 variables:
   PROJECT_NAME: "db-branch-proxy"
@@ -72,21 +71,3 @@ deploy:
   when: on_success
   only:
     - main
-
-# --- GitHub mirror ---
-gh-mirror:
-  stage: mirror
-  image: alpine:latest
-  before_script:
-    - apk add --no-cache git
-  script:
-    - |
-      set -e
-      git config user.email "mylobsterlink@gmail.com"
-      git config user.name "LobsterLink"
-      git remote add github "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" || true
-      git push github main:main --force
-      echo "GitHub mirror done"
-  only:
-    - main
-  when: on_success
