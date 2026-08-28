@@ -21,6 +21,9 @@ services:
       DB_BRANCH_TTL: "30m"
       DB_BRANCH_CLEANUP_INTERVAL: "5m"
       DB_BRANCH_CLONE_TIMEOUT: "5m"
+      DB_CONN_TIMEOUT: "10s"
+      DB_READ_TIMEOUT: "10m"
+      DB_WRITE_TIMEOUT: "10m"
 
       # Source guard (allowlist: only these DBs can be cloned)
       DB_BRANCH_SOURCE_GUARD: "align-test,myapp-staging"

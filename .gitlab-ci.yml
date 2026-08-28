@@ -57,6 +57,9 @@ deploy:
       -e DB_PASSWORD=$DB_PASSWORD
       -e DB_BRANCH_SOURCE_GUARD=${DB_SOURCE_GUARD:-}
       -e DB_BRANCH_TTL="30m"
+      -e DB_CONN_TIMEOUT="10s"
+      -e DB_READ_TIMEOUT="10m"
+      -e DB_WRITE_TIMEOUT="10m"
       -e LOG_LEVEL="info"
       -e HOST_OS="Unraid"
       -e HOST_CONTAINERNAME=$PROJECT_NAME

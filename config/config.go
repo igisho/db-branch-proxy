@@ -46,8 +46,8 @@ func DefaultConfig() Config {
 		CleanupEvery: 5 * time.Minute,
 		CloneTimeout: 5 * time.Minute,
 		ConnTimeout:  10 * time.Second,
-		ReadTimeout:  30 * time.Second,
-		WriteTimeout: 30 * time.Second,
+		ReadTimeout:  10 * time.Minute,
+		WriteTimeout: 10 * time.Minute,
 		KeepAlive:    30 * time.Second,
 	}
 }
@@ -66,6 +66,9 @@ func Load() Config {
 	cfg.TTL = envDur("DB_BRANCH_TTL", cfg.TTL)
 	cfg.CleanupEvery = envDur("DB_BRANCH_CLEANUP_INTERVAL", cfg.CleanupEvery)
 	cfg.CloneTimeout = envDur("DB_BRANCH_CLONE_TIMEOUT", cfg.CloneTimeout)
+	cfg.ConnTimeout = envDur("DB_CONN_TIMEOUT", cfg.ConnTimeout)
+	cfg.ReadTimeout = envDur("DB_READ_TIMEOUT", cfg.ReadTimeout)
+	cfg.WriteTimeout = envDur("DB_WRITE_TIMEOUT", cfg.WriteTimeout)
 	if raw := os.Getenv("DB_BRANCH_SOURCE_GUARD"); raw != "" {
 		for _, db := range strings.Split(raw, ",") {
 			db = strings.TrimSpace(db)
